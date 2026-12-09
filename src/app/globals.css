@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+:root {
+  --pastel-cream: #FFF9F0;
+  --pastel-cream-warm: #FFF2DF;
+  --pastel-peach: #FFD6BA;
+  --pastel-peach-deep: #FFC196;
+  --pastel-mint: #C8F2E0;
+  --pastel-mint-deep: #9EE5C6;
+  --pastel-blue: #CDE7FF;
+  --pastel-blue-deep: #A6D4FF;
+  --pastel-butter: #FFF1A8;
+  --pastel-butter-deep: #FFE46B;
+  --pastel-rose: #FFD4E2;
+  --pastel-lavender: #E5D9FF;
+  --ink-charcoal: #3D3535;
+  --ink-muted: #6E6262;
+}
+
+@theme inline {
+  --color-cream: var(--pastel-cream);
+  --color-peach: var(--pastel-peach);
+  --color-mint: var(--pastel-mint);
+  --color-babyblue: var(--pastel-blue);
+  --color-butter: var(--pastel-butter);
+  --color-charcoal: var(--ink-charcoal);
+  --font-display: var(--font-display), ui-rounded, system-ui, sans-serif;
+  --font-sans: var(--font-sans), system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background-color: var(--pastel-cream);
+  color: var(--ink-charcoal);
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+}
+
+.font-display {
+  font-family: var(--font-display), ui-rounded, system-ui, sans-serif;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono), ui-monospace, monospace;
+}
+
+/* Tactile Illustrated Storybook Outlines & Offset Shadows */
+.ink-card {
+  background-color: var(--pastel-cream);
+  border: 2.5px solid var(--ink-charcoal);
+  box-shadow: 0 4px 0 var(--ink-charcoal);
+}
+
+.ink-card-lg {
+  background-color: var(--pastel-cream);
+  border: 3px solid var(--ink-charcoal);
+  box-shadow: 0 6px 0 var(--ink-charcoal);
+}
+
+.ink-pill {
+  border: 2px solid var(--ink-charcoal);
+  box-shadow: 0 2.5px 0 var(--ink-charcoal);
+  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 150ms ease;
+}
+
+.ink-pill:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 3.5px 0 var(--ink-charcoal);
+}
+
+.ink-pill:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 0.5px 0 var(--ink-charcoal);
+}
+
+.ink-btn {
+  border: 2.5px solid var(--ink-charcoal);
+  box-shadow: 0 4px 0 var(--ink-charcoal);
+  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 120ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 150ms ease;
+}
+
+.ink-btn:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow: 0 5.5px 0 var(--ink-charcoal);
+}
+
+.ink-btn:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 var(--ink-charcoal);
+}
+
+/* Subtle HDB Void Deck Terrazzo / Mosaic Tile Floor Texture */
+.void-deck-tiles {
+  background-color: #F6ECE0;
+  background-image:
+    radial-gradient(#D9C9B8 1.1px, transparent 1.1px),
+    radial-gradient(#E5D5C3 1px, transparent 1px),
+    linear-gradient(to right, rgba(61, 53, 53, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(61, 53, 53, 0.06) 1px, transparent 1px);
+  background-size: 24px 24px, 32px 32px, 48px 48px, 48px 48px;
+  background-position: 0 0, 12px 14px, 0 0, 0 0;
+}
+
+/* Subtle Illustrated Paper Grain Overlay */
+.storybook-paper {
+  background-image: radial-gradient(rgba(61, 53, 53, 0.045) 1px, transparent 0);
+  background-size: 18px 18px;
+}
+
+/* Pastel Rainbow Rarity Surface */
+.capsule-rainbow {
+  background: linear-gradient(
+    135deg,
+    #FFD6BA 0%,
+    #FFF1A8 26%,
+    #C8F2E0 52%,
+    #CDE7FF 78%,
+    #F7D4E6 100%
+  );
+  background-size: 200% 200%;
+  animation: pastelShimmer 4s ease infinite;
+}
+
+@keyframes pastelShimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+/* Custom Clean Scrollbar inside Modals */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #FFF2DF;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D6C3B2;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #B8A290;
+}
