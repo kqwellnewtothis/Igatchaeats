@@ -1,13 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import {
-  History,
-  MapPin,
-  Sparkles,
-  Volume2,
-  VolumeX,
-} from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { MapPin, ReceiptText, Volume2, VolumeX } from "lucide-react";
 import { FilterBar } from "@/components/FilterBar";
 import {
   GachaponMachine,
@@ -16,49 +10,61 @@ import {
 import { LocationModal } from "@/components/LocationModal";
 import { RevealModal } from "@/components/RevealModal";
 import { VoidDeckScene } from "@/components/VoidDeckScene";
-import { requestGachaRoll } from "@/lib/clientApi";
+import {
+  executeGachaRoll,
+  loadSingaporeEateries,
+} from "@/lib/sgDatasetClient";
+import { filterSingaporeEateries } from "@/lib/singapore";
 import { soundEngine } from "@/lib/sound";
 import type {
-  CapsuleRarity,
+  CapsuleColor,
+  CompactEateryRecord,
   GachaFilters,
-  RolledPlace,
+  RolledEateryReceipt,
   UserLocation,
 } from "@/lib/types";
 
-const RECENT_IDS_STORAGE_KEY = "igatchaeats_recent_place_ids";
-const MAX_RECENT_MEMORY = 18;
-const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "true";
+const RECENT_IDS_STORAGE_KEY = "igatchaeats_v2_recent_ids";
+const MAX_RECENT_MEMORY = 45;
 
 export default function IgatchaeatsHomePage() {
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
   const [locationModalOpen, setLocationModalOpen] = useState<boolean>(true);
   const [isMuted, setIsMuted] = useState<boolean>(false);
-  const [demoMode, setDemoMode] = useState<boolean>(IS_STATIC_EXPORT);
+  const [eateriesDataset, setEateriesDataset] = useState<
+    CompactEateryRecord[] | null
+  >(null);
 
   const [filters, setFilters] = useState<GachaFilters>({
-    distanceMode: "lazy",
+    transportMode: "walk_1km",
     budget: "any",
+    setting: "any",
     halal: false,
     vegetarian: false,
     supper: false,
+    openNowOnly: true,
   });
 
   const [coins, setCoins] = useState<number>(3);
   const [phase, setPhase] = useState<MachinePhase>("idle");
-  const [droppedRarity, setDroppedRarity] = useState<CapsuleRarity>("mint");
-  const [pendingPlace, setPendingPlace] = useState<{
-    place: RolledPlace;
+  const [droppedColor, setDroppedColor] = useState<CapsuleColor>("emerald");
+  const [pendingRoll, setPendingRoll] = useState<{
+    receipt: RolledEateryReceipt;
+    totalMatchingInRadius: number;
     cycleReset?: boolean;
   } | null>(null);
-  const [revealedPlace, setRevealedPlace] = useState<{
-    place: RolledPlace;
+  const [activeReceipt, setActiveReceipt] = useState<{
+    receipt: RolledEateryReceipt;
+    totalMatchingInRadius: number;
     cycleReset?: boolean;
   } | null>(null);
-  const [recentPlaces, setRecentPlaces] = useState<RolledPlace[]>([]);
+  const [recentReceipts, setRecentReceipts] = useState<RolledEateryReceipt[]>(
+    []
+  );
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  // Hydrate persistent sound mute + no-repeat session memory (NEVER auto-trigger geolocation!)
+  // Hydrate sound preference, session memory & preload 16,720-eatery dataset (never auto-trigger GPS)
   useEffect(() => {
     setIsMuted(soundEngine.isMuted());
 
@@ -71,20 +77,24 @@ export default function IgatchaeatsHomePage() {
         }
       }
     } catch {
-      // ignore localStorage read restrictions
+      // ignore storage restriction
     }
 
-    if (!IS_STATIC_EXPORT) {
-      fetch("/api/status")
-        .then((res) => (res.ok ? res.json() : { demoMode: true }))
-        .then((data: { demoMode?: boolean }) => {
-          setDemoMode(Boolean(data.demoMode));
-        })
-        .catch(() => {
-          setDemoMode(true);
-        });
-    }
+    loadSingaporeEateries()
+      .then(setEateriesDataset)
+      .catch(() => {});
   }, []);
+
+  // Compute live exact count of matching Singapore eateries within chosen transport radius
+  const matchingCount = useMemo(() => {
+    if (!userLocation || !eateriesDataset) return null;
+    return filterSingaporeEateries({
+      eateries: eateriesDataset,
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+      filters,
+    }).length;
+  }, [userLocation, eateriesDataset, filters]);
 
   const rememberPlaceId = useCallback((placeId: string) => {
     setRecentIds((prev) => {
@@ -98,7 +108,7 @@ export default function IgatchaeatsHomePage() {
           JSON.stringify(next)
         );
       } catch {
-        // ignore storage restrictions
+        // ignore quota restriction
       }
       return next;
     });
@@ -109,16 +119,13 @@ export default function IgatchaeatsHomePage() {
     setIsMuted(nextMuted);
   };
 
-  const handleSelectLocation = (loc: UserLocation, demoDetected?: boolean) => {
+  const handleSelectLocation = (loc: UserLocation) => {
     setUserLocation(loc);
-    if (typeof demoDetected === "boolean" && demoDetected) {
-      setDemoMode(true);
-    }
     setLocationModalOpen(false);
     setErrorBanner(null);
   };
 
-  // Step 1: Insert Coin
+  // Step 1: Insert S$1 Coin
   const handleInsertCoin = () => {
     if (!userLocation) {
       setLocationModalOpen(true);
@@ -133,7 +140,7 @@ export default function IgatchaeatsHomePage() {
 
     window.setTimeout(() => {
       setPhase("ready_to_crank");
-    }, 540);
+    }, 520);
   };
 
   const handleRefillCoins = () => {
@@ -142,7 +149,7 @@ export default function IgatchaeatsHomePage() {
     setCoins(3);
   };
 
-  // Step 2: Twist Handle 360° & Roll Open Singapore Spot
+  // Step 2: Turn 3D Chrome Knob 360°
   const handleTriggerCrank = async () => {
     if (!userLocation) {
       setLocationModalOpen(true);
@@ -153,7 +160,6 @@ export default function IgatchaeatsHomePage() {
     setErrorBanner(null);
     setPhase("cranking");
 
-    // Tactile ratchet clicks across the 360-degree turn
     const tickTimers: number[] = [];
     for (let i = 0; i < 7; i++) {
       const id = window.setTimeout(() => {
@@ -170,12 +176,12 @@ export default function IgatchaeatsHomePage() {
     }
 
     const minSpinDelay = new Promise((resolve) =>
-      window.setTimeout(resolve, 1080)
+      window.setTimeout(resolve, 1050)
     );
 
     try {
-      const [apiResult] = await Promise.all([
-        requestGachaRoll({
+      const [rollRes] = await Promise.all([
+        executeGachaRoll({
           lat: userLocation.lat,
           lng: userLocation.lng,
           filters,
@@ -184,72 +190,75 @@ export default function IgatchaeatsHomePage() {
         minSpinDelay,
       ]);
 
-      setDemoMode(apiResult.demoMode);
-      setDroppedRarity(apiResult.place.rarity);
-      setPendingPlace({
-        place: apiResult.place,
-        cycleReset: apiResult.cycleReset,
+      setDroppedColor(rollRes.receipt.capsuleColor);
+      setPendingRoll({
+        receipt: rollRes.receipt,
+        totalMatchingInRadius: rollRes.totalMatchingInRadius,
+        cycleReset: rollRes.cycleReset,
       });
 
       soundEngine.playCapsuleThud();
       setPhase("capsule_dropped");
     } catch (err) {
       tickTimers.forEach((t) => window.clearTimeout(t));
-      // Refund coin when no open places matched strict filter combo
       setCoins((c) => Math.min(3, c + 1));
       setPhase("idle");
       setErrorBanner(
         err instanceof Error
           ? err.message
-          : "No open spots matched right now — coin refunded! Try relaxing a filter."
+          : "No matching eateries in this exact radius — coin refunded!"
       );
     }
   };
 
-  // Step 3: Crack Dropped Capsule Open
+  // Step 3: Crack Open Capsule & Print Makan Receipt
   const handleCrackCapsule = () => {
-    if (phase !== "capsule_dropped" || !pendingPlace) return;
+    if (phase !== "capsule_dropped" || !pendingRoll) return;
 
-    const isRare = pendingPlace.place.rarity === "rainbow";
-    soundEngine.playCapsuleCrackPop(isRare);
+    soundEngine.playReceiptPrint();
     setPhase("cracking");
-    rememberPlaceId(pendingPlace.place.id);
+    rememberPlaceId(pendingRoll.receipt.id);
 
     window.setTimeout(() => {
-      setRevealedPlace(pendingPlace);
-      setRecentPlaces((prev) =>
+      setActiveReceipt(pendingRoll);
+      setRecentReceipts((prev) =>
         [
-          pendingPlace.place,
-          ...prev.filter((p) => p.id !== pendingPlace.place.id),
+          pendingRoll.receipt,
+          ...prev.filter((r) => r.id !== pendingRoll.receipt.id),
         ].slice(0, 5)
       );
-      setPendingPlace(null);
+      setPendingRoll(null);
       setPhase("idle");
-    }, 460);
+    }, 420);
   };
 
   return (
-    <div className="relative min-h-dvh flex flex-col justify-between storybook-paper">
-      {/* Pastel Singapore HDB Void Deck Background Illustration */}
+    <div className="relative min-h-dvh flex flex-col justify-between">
+      {/* Photorealistic 3D Singapore HDB Downstairs Void Deck Environment */}
       <VoidDeckScene />
 
       {/* =================================================================== */}
-      {/* TOP BAR: HDB BLOCK SIGN · LOCATION CHIP · DEMO BADGE · SOUND TOGGLE */}
+      {/* TOP HARDWARE HUD: BLOCK SIGN · EXACT LOCATION PIN · AUDIO TOGGLE    */}
       {/* =================================================================== */}
-      <header className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center gap-2.5 px-3.5 pt-4 sm:pt-5">
-        <div className="flex w-full items-center justify-between gap-2">
-          {/* Cute HDB Block Sign Header */}
-          <div className="inline-flex items-center gap-2 rounded-2xl border-[2.5px] border-[#3D3535] bg-[#CDE7FF] px-3 py-1.5 shadow-[0_3px_0_#3D3535]">
-            <span className="rounded-lg border-[1.8px] border-[#3D3535] bg-[#FFF9F0] px-1.5 py-0.5 font-mono-code text-[11px] font-bold text-[#3D3535]">
-              BLK 888
+      <header className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center gap-1.5 px-3 pt-3 sm:pt-4">
+        <div className="hud-panel flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2">
+          {/* Block Plate & Brand */}
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="shrink-0 rounded-md bg-[#13A453] px-1.5 sm:px-2 py-0.5 font-receipt text-[10px] sm:text-[11px] font-bold tracking-wider text-white shadow-xs">
+              SG · 888
             </span>
-            <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-[#3D3535]">
-              Igatchaeats
-            </h1>
+            <div className="min-w-0">
+              <h1 className="font-display text-sm sm:text-base font-bold tracking-tight text-white leading-none truncate">
+                Igatchaeats
+              </h1>
+              <p className="hidden sm:block mt-0.5 font-receipt text-[9px] text-neutral-400 truncate">
+                16,720 VERIFIED SG EATERIES · ONEMAP EXACT
+              </p>
+            </div>
           </div>
 
-          {/* Right Controls: Location Button + Persistent Mute/Unmute */}
-          <div className="flex items-center gap-2">
+          {/* Right Controls: Pinned Location + Mute */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               id="open-location-picker-btn"
               type="button"
@@ -257,12 +266,15 @@ export default function IgatchaeatsHomePage() {
                 soundEngine.playUiTap();
                 setLocationModalOpen(true);
               }}
-              className="ink-pill inline-flex max-w-[170px] sm:max-w-[220px] items-center gap-1.5 rounded-full bg-[#FFF9F0] px-3 py-1.5 text-xs font-bold text-[#3D3535]"
-              title="Change Singapore location, MRT station, or postal code"
+              title={
+                userLocation?.sublabel ||
+                "Pin exact Singapore postal code, MRT station, or GPS"
+              }
+              className="inline-flex max-w-[148px] sm:max-w-[240px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/16 transition cursor-pointer"
             >
-              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#3D3535]" />
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
               <span className="truncate">
-                {userLocation ? userLocation.label : "Set SG Location"}
+                {userLocation ? userLocation.label : "Pin SG Location"}
               </span>
             </button>
 
@@ -270,10 +282,14 @@ export default function IgatchaeatsHomePage() {
               id="toggle-sound-mute-btn"
               type="button"
               onClick={handleToggleMute}
-              aria-label={isMuted ? "Unmute sound effects" : "Mute sound effects"}
-              title={isMuted ? "Unmute gacha sounds" : "Mute gacha sounds"}
-              className={`ink-pill inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
-                isMuted ? "bg-[#FFF2DF] text-[#3D3535]/65" : "bg-[#FFF1A8] text-[#3D3535]"
+              aria-label={
+                isMuted ? "Unmute sound effects" : "Mute sound effects"
+              }
+              title={isMuted ? "Unmute machine audio" : "Mute machine audio"}
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
+                isMuted
+                  ? "border-white/10 bg-black/30 text-neutral-500"
+                  : "border-amber-400/40 bg-amber-400/15 text-amber-300"
               }`}
             >
               {isMuted ? (
@@ -284,42 +300,28 @@ export default function IgatchaeatsHomePage() {
             </button>
           </div>
         </div>
-
-        {/* Tagline + Automatic Demo Mode Badge */}
-        <div className="flex flex-wrap items-center justify-center gap-2 text-center">
-          <p className="text-xs sm:text-sm font-medium text-[#3D3535]/80">
-            Void deck food gacha · Roll an{" "}
-            <strong className="font-bold text-[#3D3535]">open</strong> Singapore
-            makan spot within walking distance!
-          </p>
-
-          {demoMode && (
-            <span
-              id="demo-mode-badge"
-              className="inline-flex items-center gap-1 rounded-full border-[1.8px] border-[#3D3535] bg-[#FFF1A8] px-2.5 py-0.5 font-mono-code text-[10px] font-bold text-[#3D3535] shadow-[0_1.5px_0_#3D3535]"
-              title="Add GOOGLE_MAPS_API_KEY in .env.local to query live Google Places API (New)"
-            >
-              <Sparkles className="h-3 w-3" />
-              Demo Mode (Sample SG Data)
-            </span>
-          )}
-        </div>
       </header>
 
       {/* =================================================================== */}
-      {/* MAIN VOID DECK STAGE: FILTERS + CENTERPIECE GACHAPON MACHINE        */}
+      {/* MAIN VOID DECK STAGE: FILTER CONSOLE + 3D BOXY GACHAPON MACHINE     */}
       {/* =================================================================== */}
-      <main className="relative z-10 mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-3.5 px-3.5 py-3">
+      <main className="relative z-10 mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-2.5 px-3 py-2">
         <FilterBar
           filters={filters}
+          matchingCount={matchingCount}
           disabled={phase !== "idle" && phase !== "ready_to_crank"}
-          onChange={setFilters}
+          onChange={(next) => {
+            setErrorBanner(null);
+            setFilters(next);
+          }}
         />
 
         <GachaponMachine
           phase={phase}
           coins={coins}
-          droppedRarity={droppedRarity}
+          droppedColor={droppedColor}
+          matchingCount={matchingCount}
+          transportMode={filters.transportMode}
           errorBanner={errorBanner}
           onInsertCoin={handleInsertCoin}
           onRefillCoins={handleRefillCoins}
@@ -327,24 +329,27 @@ export default function IgatchaeatsHomePage() {
           onCrackCapsule={handleCrackCapsule}
         />
 
-        {/* Session Recent Rolls Strip (Quick Re-open Previous Capsule!) */}
-        {recentPlaces.length > 0 && (
+        {/* Recent Pulled Receipts Strip */}
+        {recentReceipts.length > 0 && (
           <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5 max-w-md">
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#3D3535]/70 mr-1">
-              <History className="h-3 w-3" />
-              Rolled:
+            <span className="inline-flex items-center gap-1 font-receipt text-[10px] font-semibold text-neutral-300 mr-0.5">
+              <ReceiptText className="h-3 w-3 text-amber-300" />
+              RECEIPTS:
             </span>
-            {recentPlaces.map((item) => (
+            {recentReceipts.map((rec) => (
               <button
-                key={item.id}
+                key={rec.id}
                 type="button"
                 onClick={() => {
                   soundEngine.playUiTap();
-                  setRevealedPlace({ place: item });
+                  setActiveReceipt({
+                    receipt: rec,
+                    totalMatchingInRadius: matchingCount ?? 1,
+                  });
                 }}
-                className="rounded-full border-[1.6px] border-[#3D3535] bg-[#FFF9F0]/95 px-2.5 py-0.5 text-[11px] font-bold text-[#3D3535] hover:bg-[#FFD6BA] transition truncate max-w-[150px]"
+                className="rounded-md border border-white/15 bg-[#FAF8F2]/92 px-2 py-0.5 font-receipt text-[10px] font-bold text-neutral-900 hover:bg-white transition truncate max-w-[155px] cursor-pointer shadow-xs"
               >
-                {item.name}
+                {rec.cleanStoreName}
               </button>
             ))}
           </div>
@@ -352,13 +357,14 @@ export default function IgatchaeatsHomePage() {
       </main>
 
       {/* =================================================================== */}
-      {/* COZY FOOTER                                                         */}
+      {/* FOOTER                                                              */}
       {/* =================================================================== */}
-      <footer className="relative z-10 mx-auto w-full max-w-2xl px-4 pb-3 pt-1 text-center text-[11px] font-medium text-[#3D3535]/65">
-        BLK 888 Void Deck · Singapore Only · Zero Location Storage
+      <footer className="relative z-10 mx-auto w-full max-w-2xl px-4 pb-2.5 pt-0.5 text-center font-receipt text-[10px] text-neutral-300/75">
+        HDB Void Deck Makan Gachapon · OneMap Postal Verified · Zero Location
+        Storage
       </footer>
 
-      {/* Privacy-First Location Consent & Singapore MRT / Postal Modal */}
+      {/* Exact Singapore Postal / MRT / GPS Location Modal */}
       <LocationModal
         isOpen={locationModalOpen}
         currentLocation={userLocation}
@@ -366,13 +372,14 @@ export default function IgatchaeatsHomePage() {
         onClose={userLocation ? () => setLocationModalOpen(false) : undefined}
       />
 
-      {/* Rolled Restaurant Reveal Card Modal */}
+      {/* Unrolling Singapore Thermal Makan Receipt Modal */}
       <RevealModal
-        place={revealedPlace?.place ?? null}
+        receipt={activeReceipt?.receipt ?? null}
         userLocation={userLocation}
-        demoMode={demoMode}
-        cycleReset={revealedPlace?.cycleReset}
-        onSpinAgain={() => setRevealedPlace(null)}
+        selectedTransportMode={filters.transportMode}
+        totalMatchingInRadius={activeReceipt?.totalMatchingInRadius}
+        cycleReset={activeReceipt?.cycleReset}
+        onSpinAgain={() => setActiveReceipt(null)}
       />
     </div>
   );

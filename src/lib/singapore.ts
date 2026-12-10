@@ -1,9 +1,19 @@
 import type {
-  CapsuleRarity,
-  DistanceMode,
-  MrtStation,
+  CapsuleColor,
+  CompactEateryRecord,
+  GachaFilters,
+  GachaRollResponse,
   PriceSymbol,
+  RolledEateryReceipt,
+  TravelEstimates,
+  TransportMode,
 } from "./types";
+
+export function withBasePath(assetPath: string): string {
+  const base = process.env.NEXT_PUBLIC_BASE_PATH || "";
+  if (!assetPath.startsWith("/")) return `${base}/${assetPath}`;
+  return `${base}${assetPath}`;
+}
 
 export const SINGAPORE_BOUNDS = {
   minLat: 1.15,
@@ -23,12 +33,8 @@ export function isWithinSingapore(lat: number, lng: number): boolean {
   );
 }
 
-export function getRadiusMeters(mode: DistanceMode): number {
-  return mode === "lazy" ? 800 : 1800;
-}
-
-/** Haversine distance in meters between two lat/lng coordinates */
-export function calculateHaversineMeters(
+/** Exact Haversine straight-line distance in meters */
+export function calculateStraightMeters(
   lat1: number,
   lng1: number,
   lat2: number,
@@ -48,555 +54,484 @@ export function calculateHaversineMeters(
   return Math.round(R * c);
 }
 
-/** Walking distance & estimated minutes (~80m/min Singapore walking speed) */
-export function estimateWalkingFromCoords(
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number
-): { distanceMeters: number; walkMinutes: number } {
-  const distanceMeters = calculateHaversineMeters(lat1, lng1, lat2, lng2);
-  const walkMinutes = Math.max(1, Math.round(distanceMeters / 80));
-  return { distanceMeters, walkMinutes };
+/**
+ * Computes realistic Singapore pedestrian walking, feeder bus/MRT transit,
+ * and taxi/Grab travel distances, durations, and metered fare estimates.
+ */
+export function computeSingaporeTravelEstimates(
+  originLat: number,
+  originLng: number,
+  destLat: number,
+  destLng: number,
+  overrideWalkMeters?: number,
+  overrideWalkMinutes?: number
+): TravelEstimates {
+  const straightMeters = calculateStraightMeters(
+    originLat,
+    originLng,
+    destLat,
+    destLng
+  );
+
+  // Singapore HDB/urban pedestrian walkway detour factor (~1.28x straight line)
+  const walkMeters =
+    typeof overrideWalkMeters === "number"
+      ? overrideWalkMeters
+      : Math.max(25, Math.round(straightMeters * 1.28));
+
+  // ~78m/min tropical walking pace including pedestrian crossings
+  const walkMinutes =
+    typeof overrideWalkMinutes === "number"
+      ? overrideWalkMinutes
+      : Math.max(1, Math.round(walkMeters / 78));
+
+  // Urban road network factor (~1.34x straight line)
+  const roadMeters = Math.max(walkMeters, Math.round(straightMeters * 1.34));
+
+  // Singapore LTA bus stop spacing averages ~380m
+  const busStops = Math.max(1, Math.round(roadMeters / 380));
+  // Includes ~4 min walk/boarding wait + ~18.5 km/h urban bus/MRT speed
+  const busMinutes = Math.max(4, Math.round(4 + roadMeters / 310));
+
+  // Urban Singapore drive time (~34 km/h arterial average + 2 min pickup/dropoff)
+  const taxiMinutes = Math.max(3, Math.round(2 + roadMeters / 570));
+
+  // Singapore standard metered taxi / Grab range (flagdown ~S$4.60 + ~S$0.68/km)
+  const roadKm = roadMeters / 1000;
+  const lowFare = Math.max(6, Math.round(4.6 + roadKm * 0.65));
+  const highFare = Math.max(lowFare + 3, Math.round(lowFare * 1.35 + 1));
+  const taxiFareRange = `S$${lowFare}–$${highFare}`;
+
+  return {
+    straightMeters,
+    walkMeters,
+    walkMinutes,
+    roadMeters,
+    busStops,
+    busMinutes,
+    taxiMinutes,
+    taxiFareRange,
+  };
 }
 
-export function formatDistanceMeters(meters: number): string {
+export function formatMeters(meters: number): string {
   if (meters < 1000) {
-    return `${Math.max(20, Math.round(meters / 10) * 10)}m`;
+    return `${Math.max(15, Math.round(meters / 5) * 5)} m`;
   }
-  return `${(meters / 1000).toFixed(1)} km`;
+  return `${(meters / 1000).toFixed(2)} km`;
 }
 
-export function computeCapsuleRarity(
-  priceSymbol: PriceSymbol,
-  rating: number,
-  userRatingCount: number
-): CapsuleRarity {
-  if (rating >= 4.5 && userRatingCount >= 220) {
-    return "rainbow";
-  }
-  if (priceSymbol === "$") return "mint";
-  if (priceSymbol === "$$") return "blue";
-  return "gold";
-}
-
-export const RARITY_CONFIG: Record<
-  CapsuleRarity,
+export const TRANSPORT_MODE_SPEC: Record<
+  TransportMode,
   {
     label: string;
-    tierName: string;
-    fillHex: string;
-    accentHex: string;
-    badgeClass: string;
+    shortLabel: string;
+    subtitle: string;
+    maxRouteMeters: number;
+    preferredMinMeters: number;
+    googleTravelMode: "walking" | "transit" | "driving";
   }
 > = {
-  mint: {
-    label: "Mint Capsule · $ Hawker & Kopitiam",
-    tierName: "Hawker / Budget",
-    fillHex: "#C8F2E0",
-    accentHex: "#8CD9B8",
-    badgeClass: "bg-[#C8F2E0] text-[#3D3535]",
+  walk_near: {
+    label: "Quick Walk",
+    shortLabel: "≤ 550m Walk",
+    subtitle: "Right downstairs · ~5–7 mins walk",
+    maxRouteMeters: 550,
+    preferredMinMeters: 0,
+    googleTravelMode: "walking",
   },
-  blue: {
-    label: "Baby Blue Capsule · $$ Casual & Cafe",
-    tierName: "Casual / Cafe",
-    fillHex: "#CDE7FF",
-    accentHex: "#92C8FA",
-    badgeClass: "bg-[#CDE7FF] text-[#3D3535]",
+  walk_1km: {
+    label: "1 km Walk",
+    shortLabel: "≤ 1.0 km Walk",
+    subtitle: "Strict 1.0 km walking radius · ~10–13 mins",
+    maxRouteMeters: 1000,
+    preferredMinMeters: 0,
+    googleTravelMode: "walking",
   },
-  gold: {
-    label: "Butter Gold Capsule · $$$ Treat Yourself",
-    tierName: "Treat Yourself",
-    fillHex: "#FFF1A8",
-    accentHex: "#F7DC63",
-    badgeClass: "bg-[#FFF1A8] text-[#3D3535]",
+  bus: {
+    label: "Bus / MRT",
+    shortLabel: "1–3 km Bus/MRT",
+    subtitle: "2–7 bus stops or 1–2 MRT stops · ~8–15 mins",
+    maxRouteMeters: 3000,
+    preferredMinMeters: 550,
+    googleTravelMode: "transit",
   },
-  rainbow: {
-    label: "Pastel Rainbow · ★ Rare Local Gem!",
-    tierName: "Rare Local Gem (4.5★+)",
-    fillHex: "#FFD6BA",
-    accentHex: "#E5D9FF",
-    badgeClass: "capsule-rainbow text-[#3D3535]",
+  taxi: {
+    label: "Taxi / Grab",
+    shortLabel: "2–8 km Cab/Drive",
+    subtitle: "Quick cab or drive across nearby towns · ~6–15 mins",
+    maxRouteMeters: 8000,
+    preferredMinMeters: 1500,
+    googleTravelMode: "driving",
   },
 };
 
-export const POPULAR_MRT_STATIONS: MrtStation[] = [
-  {
-    id: "maxwell",
-    name: "Maxwell",
-    code: "TE18",
-    lineColor: "#9D5B25",
-    region: "Central",
-    lat: 1.2805,
-    lng: 103.8448,
-  },
-  {
-    id: "chinatown",
-    name: "Chinatown",
-    code: "NE4 / DT19",
-    lineColor: "#9900AA",
-    region: "Central",
-    lat: 1.2844,
-    lng: 103.844,
-  },
-  {
-    id: "tiong-bahru",
-    name: "Tiong Bahru",
-    code: "EW17",
-    lineColor: "#009645",
-    region: "Central",
-    lat: 1.2861,
-    lng: 103.827,
-  },
-  {
-    id: "bugis",
-    name: "Bugis",
-    code: "EW12 / DT14",
-    lineColor: "#005EC4",
-    region: "Central",
-    lat: 1.3009,
-    lng: 103.8559,
-  },
-  {
-    id: "tanjong-pagar",
-    name: "Tanjong Pagar",
-    code: "EW15",
-    lineColor: "#009645",
-    region: "Central",
-    lat: 1.2764,
-    lng: 103.8458,
-  },
-  {
-    id: "orchard",
-    name: "Orchard",
-    code: "NS22 / TE14",
-    lineColor: "#D42E12",
-    region: "Central",
-    lat: 1.304,
-    lng: 103.8318,
-  },
-  {
-    id: "raffles-place",
-    name: "Raffles Place",
-    code: "NS26 / EW14",
-    lineColor: "#009645",
-    region: "Central",
-    lat: 1.284,
-    lng: 103.8515,
-  },
-  {
-    id: "little-india",
-    name: "Little India",
-    code: "NE7 / DT12",
-    lineColor: "#9900AA",
-    region: "Central",
-    lat: 1.3068,
-    lng: 103.8496,
-  },
-  {
-    id: "jalan-besar",
-    name: "Jalan Besar",
-    code: "DT22",
-    lineColor: "#005EC4",
-    region: "Central",
-    lat: 1.3052,
-    lng: 103.8553,
-  },
-  {
-    id: "toa-payoh",
-    name: "Toa Payoh",
-    code: "NS19",
-    lineColor: "#D42E12",
-    region: "Central",
-    lat: 1.3326,
-    lng: 103.8475,
-  },
-  {
-    id: "marine-parade",
-    name: "Marine Parade (Katong)",
-    code: "TE26",
-    lineColor: "#9D5B25",
-    region: "East",
-    lat: 1.3026,
-    lng: 103.905,
-  },
-  {
-    id: "paya-lebar",
-    name: "Paya Lebar",
-    code: "EW8 / CC9",
-    lineColor: "#FA9E0D",
-    region: "East",
-    lat: 1.3177,
-    lng: 103.8923,
-  },
-  {
-    id: "bedok",
-    name: "Bedok",
-    code: "EW5",
-    lineColor: "#009645",
-    region: "East",
-    lat: 1.324,
-    lng: 103.9302,
-  },
-  {
-    id: "tampines",
-    name: "Tampines",
-    code: "EW2 / DT32",
-    lineColor: "#009645",
-    region: "East",
-    lat: 1.3533,
-    lng: 103.9452,
-  },
-  {
-    id: "changi-jewel",
-    name: "Changi Airport / Jewel",
-    code: "CG2",
-    lineColor: "#009645",
-    region: "East",
-    lat: 1.3602,
-    lng: 103.9898,
-  },
-  {
-    id: "serangoon",
-    name: "Serangoon",
-    code: "NE12 / CC13",
-    lineColor: "#9900AA",
-    region: "North-East",
-    lat: 1.3497,
-    lng: 103.8737,
-  },
-  {
-    id: "punggol",
-    name: "Punggol",
-    code: "NE17",
-    lineColor: "#9900AA",
-    region: "North-East",
-    lat: 1.4052,
-    lng: 103.9023,
-  },
-  {
-    id: "bishan",
-    name: "Bishan",
-    code: "NS17 / CC15",
-    lineColor: "#D42E12",
-    region: "North",
-    lat: 1.3508,
-    lng: 103.8482,
-  },
-  {
-    id: "ang-mo-kio",
-    name: "Ang Mo Kio",
-    code: "NS16",
-    lineColor: "#D42E12",
-    region: "North",
-    lat: 1.37,
-    lng: 103.8495,
-  },
-  {
-    id: "woodlands",
-    name: "Woodlands",
-    code: "NS9 / TE2",
-    lineColor: "#D42E12",
-    region: "North",
-    lat: 1.4369,
-    lng: 103.7865,
-  },
-  {
-    id: "holland-village",
-    name: "Holland Village",
-    code: "CC21",
-    lineColor: "#FA9E0D",
-    region: "West",
-    lat: 1.3119,
-    lng: 103.796,
-  },
-  {
-    id: "buona-vista",
-    name: "Buona Vista",
-    code: "EW21 / CC22",
-    lineColor: "#FA9E0D",
-    region: "West",
-    lat: 1.3072,
-    lng: 103.7902,
-  },
-  {
-    id: "clementi",
-    name: "Clementi",
-    code: "EW23",
-    lineColor: "#009645",
-    region: "West",
-    lat: 1.3151,
-    lng: 103.7652,
-  },
-  {
-    id: "jurong-east",
-    name: "Jurong East",
-    code: "NS1 / EW24",
-    lineColor: "#D42E12",
-    region: "West",
-    lat: 1.3331,
-    lng: 103.7422,
-  },
-];
+export function pickCapsuleColor(
+  priceSymbol: PriceSymbol,
+  rating: number,
+  isHawker: boolean
+): CapsuleColor {
+  if (rating >= 4.5) return "crimson";
+  if (isHawker || priceSymbol === "$") return "emerald";
+  if (priceSymbol === "$$") return "cobalt";
+  return "amber";
+}
 
-/**
- * Complete Singapore 2-digit Postal Sector (01–82) lookup table for offline/demo
- * resolution of any valid 6-digit Singapore postal code.
- */
-const POSTAL_SECTOR_COORDS: Record<
-  string,
-  { name: string; lat: number; lng: number }
-> = {
-  "01": { name: "Raffles Place / Marina", lat: 1.283, lng: 103.852 },
-  "02": { name: "Anson / Tanjong Pagar", lat: 1.276, lng: 103.845 },
-  "03": { name: "Marina Bay / Raffles", lat: 1.282, lng: 103.858 },
-  "04": { name: "Boat Quay / Raffles Place", lat: 1.2855, lng: 103.85 },
-  "05": { name: "Chinatown / Upper Cross St", lat: 1.2845, lng: 103.8445 },
-  "06": { name: "Amoy St / Maxwell / Telok Ayer", lat: 1.2806, lng: 103.8468 },
-  "07": { name: "Tanjong Pagar / Anson", lat: 1.2758, lng: 103.8445 },
-  "08": { name: "Outram / Keong Saik / Everton", lat: 1.2793, lng: 103.8405 },
-  "09": { name: "HarbourFront / Telok Blangah", lat: 1.2655, lng: 103.8215 },
-  "10": { name: "Telok Blangah / Depot", lat: 1.2735, lng: 103.811 },
-  "11": { name: "Pasir Panjang / Kent Ridge", lat: 1.285, lng: 103.784 },
-  "12": { name: "Clementi", lat: 1.3151, lng: 103.7652 },
-  "13": { name: "Buona Vista / Dover", lat: 1.3072, lng: 103.7902 },
-  "14": { name: "Queenstown / Stirling", lat: 1.2945, lng: 103.806 },
-  "15": { name: "Redhill / Alexandra", lat: 1.2895, lng: 103.817 },
-  "16": { name: "Tiong Bahru / Havelock", lat: 1.2852, lng: 103.8318 },
-  "17": { name: "City Hall / Clarke Quay", lat: 1.2912, lng: 103.8495 },
-  "18": { name: "Bugis / Middle Road", lat: 1.2998, lng: 103.8548 },
-  "19": { name: "Kampong Glam / Beach Road", lat: 1.3018, lng: 103.8595 },
-  "20": { name: "Jalan Besar / Lavender", lat: 1.3065, lng: 103.8572 },
-  "21": { name: "Little India / Farrer Park", lat: 1.3088, lng: 103.8518 },
-  "22": { name: "Cairnhill / Somerset", lat: 1.3025, lng: 103.8385 },
-  "23": { name: "Orchard / River Valley", lat: 1.304, lng: 103.8318 },
-  "24": { name: "Tanglin / River Valley", lat: 1.2975, lng: 103.826 },
-  "25": { name: "Bukit Timah / Newton", lat: 1.314, lng: 103.836 },
-  "26": { name: "Bukit Timah / Farrer Rd", lat: 1.321, lng: 103.806 },
-  "27": { name: "Holland Village / Ghim Moh", lat: 1.3119, lng: 103.796 },
-  "28": { name: "Upper Bukit Timah", lat: 1.339, lng: 103.778 },
-  "29": { name: "Thomson / Novena", lat: 1.326, lng: 103.838 },
-  "30": { name: "Novena / Balestier", lat: 1.3204, lng: 103.8438 },
-  "31": { name: "Toa Payoh", lat: 1.3326, lng: 103.8475 },
-  "32": { name: "Balestier / Whampoa", lat: 1.3245, lng: 103.8535 },
-  "33": { name: "Bendemeer / Kallang", lat: 1.3185, lng: 103.863 },
-  "34": { name: "Potong Pasir / MacPherson", lat: 1.331, lng: 103.868 },
-  "35": { name: "Upper Serangoon", lat: 1.344, lng: 103.871 },
-  "36": { name: "MacPherson / Tai Seng", lat: 1.334, lng: 103.884 },
-  "37": { name: "Circuit Road / MacPherson", lat: 1.327, lng: 103.886 },
-  "38": { name: "Geylang / Aljunied", lat: 1.3145, lng: 103.8815 },
-  "39": { name: "Kallang / Mountbatten", lat: 1.308, lng: 103.88 },
-  "40": { name: "Paya Lebar / Geylang Serai", lat: 1.3177, lng: 103.8923 },
-  "41": { name: "Eunos / Kembangan", lat: 1.32, lng: 103.904 },
-  "42": { name: "Joo Chiat / Katong", lat: 1.3095, lng: 103.9035 },
-  "43": { name: "Katong / Tanjong Katong", lat: 1.3045, lng: 103.8985 },
-  "44": { name: "Marine Parade / East Coast", lat: 1.3026, lng: 103.905 },
-  "45": { name: "Siglap / East Coast", lat: 1.3125, lng: 103.9245 },
-  "46": { name: "Bedok", lat: 1.324, lng: 103.9302 },
-  "47": { name: "Bedok Reservoir / Kaki Bukit", lat: 1.336, lng: 103.922 },
-  "48": { name: "Simei / Expo", lat: 1.343, lng: 103.953 },
-  "49": { name: "Changi / Loyang", lat: 1.389, lng: 103.988 },
-  "50": { name: "Changi Village", lat: 1.3892, lng: 103.9882 },
-  "51": { name: "Pasir Ris", lat: 1.373, lng: 103.949 },
-  "52": { name: "Tampines", lat: 1.3533, lng: 103.9452 },
-  "53": { name: "Hougang / Kovan", lat: 1.361, lng: 103.886 },
-  "54": { name: "Sengkang", lat: 1.3917, lng: 103.8954 },
-  "55": { name: "Serangoon Gardens / NEX", lat: 1.3565, lng: 103.869 },
-  "56": { name: "Ang Mo Kio", lat: 1.37, lng: 103.8495 },
-  "57": { name: "Bishan / Upper Thomson", lat: 1.352, lng: 103.844 },
-  "58": { name: "Beauty World / Bukit Timah", lat: 1.3415, lng: 103.7758 },
-  "59": { name: "King Albert Park / Clementi Rd", lat: 1.336, lng: 103.782 },
-  "60": { name: "Jurong East", lat: 1.3331, lng: 103.7422 },
-  "64": { name: "Jurong West / Boon Lay", lat: 1.3404, lng: 103.709 },
-  "65": { name: "Bukit Batok", lat: 1.349, lng: 103.7495 },
-  "67": { name: "Bukit Panjang", lat: 1.378, lng: 103.762 },
-  "68": { name: "Choa Chu Kang", lat: 1.385, lng: 103.744 },
-  "72": { name: "Kranji / Woodlands", lat: 1.425, lng: 103.762 },
-  "73": { name: "Woodlands", lat: 1.4369, lng: 103.7865 },
-  "75": { name: "Sembawang", lat: 1.449, lng: 103.82 },
-  "76": { name: "Yishun", lat: 1.4295, lng: 103.835 },
-  "78": { name: "Springleaf / Upper Thomson", lat: 1.398, lng: 103.818 },
-  "79": { name: "Seletar / Fernvale", lat: 1.392, lng: 103.876 },
-  "81": { name: "Changi Airport / Jewel", lat: 1.3602, lng: 103.9898 },
-  "82": { name: "Punggol", lat: 1.4052, lng: 103.9023 },
-};
+function parseTime12ToMinutes(timeToken: string): number | null {
+  const m = timeToken
+    .trim()
+    .toLowerCase()
+    .match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/);
+  if (!m) return null;
+  let hh = parseInt(m[1], 10);
+  const mm = m[2] ? parseInt(m[2], 10) : 0;
+  const ampm = m[3];
+  if (ampm === "pm" && hh !== 12) hh += 12;
+  if (ampm === "am" && hh === 12) hh = 0;
+  return hh * 60 + mm;
+}
 
-const NEIGHBORHOOD_ALIASES: Array<{
-  keywords: string[];
-  label: string;
-  lat: number;
-  lng: number;
-}> = [
-  {
-    keywords: ["katong", "joo chiat", "east coast"],
-    label: "Katong / Joo Chiat",
-    lat: 1.3072,
-    lng: 103.9025,
-  },
-  {
-    keywords: ["geylang", "aljunied", "sims"],
-    label: "Geylang",
-    lat: 1.3145,
-    lng: 103.8815,
-  },
-  {
-    keywords: ["kampong glam", "haji lane", "arab street", "beach road"],
-    label: "Kampong Glam",
-    lat: 1.3018,
-    lng: 103.8595,
-  },
-  {
-    keywords: ["amoy", "telok ayer", "lau pa sat", "cecil"],
-    label: "Telok Ayer / Amoy St",
-    lat: 1.2806,
-    lng: 103.8476,
-  },
-  {
-    keywords: ["keong saik", "outram", "duxton"],
-    label: "Keong Saik / Outram",
-    lat: 1.2798,
-    lng: 103.8415,
-  },
-  {
-    keywords: ["novena", "balestier", "whampoa"],
-    label: "Balestier / Novena",
-    lat: 1.3235,
-    lng: 103.851,
-  },
-  {
-    keywords: ["kovan", "hougang"],
-    label: "Hougang / Kovan",
-    lat: 1.3605,
-    lng: 103.8855,
-  },
-  {
-    keywords: ["serangoon garden", "chomp chomp"],
-    label: "Serangoon Gardens",
-    lat: 1.3642,
-    lng: 103.8664,
-  },
-  {
-    keywords: ["upper thomson", "thomson"],
-    label: "Upper Thomson",
-    lat: 1.3545,
-    lng: 103.8345,
-  },
-  {
-    keywords: ["beauty world", "bukit timah", "cheong chin nam"],
-    label: "Beauty World / Bukit Timah",
-    lat: 1.3415,
-    lng: 103.7758,
-  },
-  {
-    keywords: ["yishun", "chong pang"],
-    label: "Yishun",
-    lat: 1.4295,
-    lng: 103.835,
-  },
-  {
-    keywords: ["sengkang"],
-    label: "Sengkang",
-    lat: 1.3917,
-    lng: 103.8954,
-  },
-  {
-    keywords: ["queenstown", "redhill", "alexandra", "abc brickworks"],
-    label: "Queenstown / Alexandra",
-    lat: 1.2895,
-    lng: 103.812,
-  },
-  {
-    keywords: ["harbourfront", "vivocity", "sentosa"],
-    label: "HarbourFront",
-    lat: 1.2655,
-    lng: 103.8215,
-  },
-  {
-    keywords: ["lavender"],
-    label: "Lavender",
-    lat: 1.3074,
-    lng: 103.863,
-  },
-  {
-    keywords: ["dhoby ghaut", "somerset", "plaza singapura"],
-    label: "Dhoby Ghaut / Somerset",
-    lat: 1.2993,
-    lng: 103.8455,
-  },
-];
+export function getSingaporeNowInfo(): {
+  dayShort: string;
+  minutesSinceMidnight: number;
+  formattedSgt: string;
+} {
+  const now = new Date();
+  try {
+    const parts = new Intl.DateTimeFormat("en-SG", {
+      timeZone: "Asia/Singapore",
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
 
-/**
- * Offline / fallback Singapore resolver for 6-digit postal codes, MRT station names,
- * or neighborhood names.
- */
-export function resolveSingaporeManualQuery(
-  rawQuery: string
-): { lat: number; lng: number; label: string } | null {
-  const cleaned = rawQuery.trim();
-  if (!cleaned) return null;
+    const get = (type: string) =>
+      parts.find((p) => p.type === type)?.value || "";
+    const dayShort = get("weekday").slice(0, 3);
+    const hh = parseInt(get("hour") || "12", 10) % 24;
+    const mm = parseInt(get("minute") || "0", 10);
+    const formattedSgt = `${get("day")} ${get("month")} ${get("year")}, ${String(
+      hh
+    ).padStart(2, "0")}:${String(mm).padStart(2, "0")} SGT`;
 
-  // Check 6-digit Singapore postal code (e.g. "069184" or "Singapore 160055")
-  const postalMatch = cleaned.match(/\b(\d{6})\b/);
-  if (postalMatch) {
-    const postal = postalMatch[1];
-    const sector = postal.slice(0, 2);
-    const match = POSTAL_SECTOR_COORDS[sector];
-    if (match) {
-      return {
-        lat: match.lat,
-        lng: match.lng,
-        label: `SG ${postal} (${match.name})`,
-      };
-    }
-    // Nearest valid sector fallback within Singapore if unusual sector code
-    const numericSector = parseInt(sector, 10);
-    if (numericSector >= 1 && numericSector <= 82) {
-      return {
-        lat: 1.3009,
-        lng: 103.8559,
-        label: `SG ${postal}`,
-      };
-    }
-  }
-
-  const lower = cleaned.toLowerCase();
-
-  // Check popular MRT stations
-  const mrtMatch = POPULAR_MRT_STATIONS.find(
-    (s) =>
-      s.name.toLowerCase().includes(lower) ||
-      lower.includes(s.name.toLowerCase().split(" ")[0]) ||
-      s.code.toLowerCase().includes(lower)
-  );
-  if (mrtMatch) {
     return {
-      lat: mrtMatch.lat,
-      lng: mrtMatch.lng,
-      label: `${mrtMatch.name} MRT`,
+      dayShort,
+      minutesSinceMidnight: hh * 60 + mm,
+      formattedSgt,
+    };
+  } catch {
+    return {
+      dayShort: "Fri",
+      minutesSinceMidnight: 12 * 60,
+      formattedSgt: now.toISOString(),
+    };
+  }
+}
+
+/**
+ * Evaluates a store's operating hours schedule string against live Singapore Time (UTC+8).
+ */
+export function evaluateSingaporeHours(hoursStr: string): {
+  isOpenNow: boolean;
+  todayHours: string;
+  openStatusText: string;
+} {
+  if (!hoursStr || !hoursStr.trim()) {
+    const { minutesSinceMidnight } = getSingaporeNowInfo();
+    const typicalOpen =
+      minutesSinceMidnight >= 10 * 60 && minutesSinceMidnight <= 21 * 60 + 30;
+    return {
+      isOpenNow: typicalOpen,
+      todayHours: "Hours vary by stall (typically 10:00am – 9:30pm)",
+      openStatusText: typicalOpen
+        ? "OPEN (TYPICAL HOURS)"
+        : "CHECK STALL HOURS",
     };
   }
 
-  // Check neighborhood aliases
-  for (const alias of NEIGHBORHOOD_ALIASES) {
-    if (alias.keywords.some((kw) => lower.includes(kw))) {
+  const { dayShort, minutesSinceMidnight } = getSingaporeNowInfo();
+  const lower = hoursStr.toLowerCase();
+
+  if (lower.includes("24 hours") || lower.includes("00:00 - 23:59")) {
+    return {
+      isOpenNow: true,
+      todayHours: "Open 24 Hours",
+      openStatusText: "OPEN 24 HOURS",
+    };
+  }
+
+  let todaySegment = "";
+
+  if (hoursStr.startsWith("Daily:")) {
+    todaySegment = hoursStr.replace(/^Daily:\s*/i, "").trim();
+  } else if (hoursStr.includes("|")) {
+    const segments = hoursStr.split("|").map((s) => s.trim());
+    const match = segments.find((s) =>
+      s.toLowerCase().startsWith(dayShort.toLowerCase())
+    );
+    if (match) {
+      todaySegment = match.split(":").slice(1).join(":").trim();
+    }
+  } else {
+    // Format like "11:00am - 10:00pm (Closed Mon)"
+    const closedMatch = hoursStr.match(/\(Closed\s+([^)]+)\)/i);
+    if (
+      closedMatch &&
+      closedMatch[1].toLowerCase().includes(dayShort.toLowerCase())
+    ) {
       return {
-        lat: alias.lat,
-        lng: alias.lng,
-        label: alias.label,
+        isOpenNow: false,
+        todayHours: `Closed on ${dayShort}`,
+        openStatusText: `CLOSED TODAY (${dayShort.toUpperCase()})`,
       };
+    }
+    todaySegment = hoursStr.replace(/\(Closed[^)]*\)/i, "").trim();
+  }
+
+  if (!todaySegment) {
+    return {
+      isOpenNow: true,
+      todayHours: hoursStr,
+      openStatusText: "OPEN TODAY",
+    };
+  }
+
+  if (/^closed$/i.test(todaySegment)) {
+    return {
+      isOpenNow: false,
+      todayHours: `Closed (${dayShort})`,
+      openStatusText: "CLOSED TODAY",
+    };
+  }
+
+  // Parse one or more ranges e.g. "11:00am - 02:30pm, 05:30pm - 10:00pm"
+  const ranges = [
+    ...todaySegment.matchAll(
+      /(\d{1,2}(?::\d{2})?\s*(?:am|pm))\s*[-–]\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm))/gi
+    ),
+  ];
+
+  if (ranges.length === 0) {
+    return {
+      isOpenNow: true,
+      todayHours: todaySegment,
+      openStatusText: "OPEN TODAY",
+    };
+  }
+
+  for (const r of ranges) {
+    const startMin = parseTime12ToMinutes(r[1]);
+    const endMin = parseTime12ToMinutes(r[2]);
+    if (startMin === null || endMin === null) continue;
+
+    if (endMin > startMin) {
+      if (
+        minutesSinceMidnight >= startMin &&
+        minutesSinceMidnight <= endMin
+      ) {
+        return {
+          isOpenNow: true,
+          todayHours: todaySegment,
+          openStatusText: `OPEN NOW · CLOSES ${r[2].toUpperCase()}`,
+        };
+      }
+    } else {
+      // Crosses midnight e.g. 5:00pm - 2:00am
+      if (
+        minutesSinceMidnight >= startMin ||
+        minutesSinceMidnight <= endMin
+      ) {
+        return {
+          isOpenNow: true,
+          todayHours: todaySegment,
+          openStatusText: `OPEN LATE · TILL ${r[2].toUpperCase()}`,
+        };
+      }
     }
   }
 
-  // Check sector names
-  for (const entry of Object.values(POSTAL_SECTOR_COORDS)) {
-    if (entry.name.toLowerCase().includes(lower)) {
-      return {
-        lat: entry.lat,
-        lng: entry.lng,
-        label: entry.name,
-      };
+  return {
+    isOpenNow: false,
+    todayHours: todaySegment,
+    openStatusText: `CURRENTLY CLOSED · HOURS ${todaySegment}`,
+  };
+}
+
+export function filterSingaporeEateries(params: {
+  eateries: CompactEateryRecord[];
+  lat: number;
+  lng: number;
+  filters: GachaFilters;
+}): Array<{
+  record: CompactEateryRecord;
+  travel: TravelEstimates;
+  hoursInfo: ReturnType<typeof evaluateSingaporeHours>;
+}> {
+  const { eateries, lat, lng, filters } = params;
+  const modeSpec = TRANSPORT_MODE_SPEC[filters.transportMode];
+
+  // Fast bounding-box pre-filter (~111,000m per degree lat)
+  const maxStraightBound = modeSpec.maxRouteMeters;
+  const latDelta = maxStraightBound / 108000;
+  const lngDelta = maxStraightBound / 108000;
+
+  const matches: Array<{
+    record: CompactEateryRecord;
+    travel: TravelEstimates;
+    hoursInfo: ReturnType<typeof evaluateSingaporeHours>;
+  }> = [];
+
+  for (const e of eateries) {
+    if (
+      Math.abs(e.la - lat) > latDelta ||
+      Math.abs(e.ln - lng) > lngDelta
+    ) {
+      continue;
     }
+
+    // Budget filter
+    if (filters.budget !== "any") {
+      if (filters.budget === "$$$") {
+        if (e.t !== "$$$" && e.t !== "$$$$") continue;
+      } else if (e.t !== filters.budget) {
+        continue;
+      }
+    }
+
+    // Setting filter (Hawker/Kopitiam vs Air-Con/Cafe/Restaurant)
+    const isHawker = (e.f & 8) !== 0;
+    if (filters.setting === "hawker" && !isHawker) continue;
+    if (filters.setting === "aircon" && isHawker) continue;
+
+    // Dietary & Supper filters
+    if (filters.halal && (e.f & 1) === 0) continue;
+    if (filters.vegetarian && (e.f & 2) === 0) continue;
+    if (filters.supper && (e.f & 4) === 0) continue;
+
+    const travel = computeSingaporeTravelEstimates(lat, lng, e.la, e.ln);
+    const activeDistance =
+      filters.transportMode === "walk_near" ||
+      filters.transportMode === "walk_1km"
+        ? travel.walkMeters
+        : travel.roadMeters;
+
+    if (activeDistance > modeSpec.maxRouteMeters) continue;
+
+    const hoursInfo = evaluateSingaporeHours(e.h);
+    if (filters.openNowOnly && !hoursInfo.isOpenNow) continue;
+
+    matches.push({ record: e, travel, hoursInfo });
   }
 
-  return null;
+  return matches;
+}
+
+export function buildReceiptFromRecord(params: {
+  record: CompactEateryRecord;
+  travel: TravelEstimates;
+  hoursInfo: ReturnType<typeof evaluateSingaporeHours>;
+}): RolledEateryReceipt {
+  const { record, travel, hoursInfo } = params;
+  const { formattedSgt } = getSingaporeNowInfo();
+  const isHalal = (record.f & 1) !== 0;
+  const isVegetarian = (record.f & 2) !== 0;
+  const isSupper = (record.f & 4) !== 0;
+  const isHawker = (record.f & 8) !== 0;
+
+  // Extract clean stall/store name without trailing "(Venue)" when venue is already shown separately
+  const cleanStoreName = record.n.replace(/\s*\([^)]+\)\s*$/, "").trim() || record.n;
+  const receiptSuffix = String(Math.floor(1000 + Math.random() * 9000));
+
+  return {
+    id: record.id,
+    name: record.n,
+    cleanStoreName,
+    venue: record.v,
+    unit: record.u,
+    address: record.a,
+    postal: record.p,
+    area: record.ar || "Singapore",
+    lat: record.la,
+    lng: record.ln,
+    pricePax: record.px,
+    priceSymbol: record.t,
+    categories: record.c,
+    rating: record.r,
+    hoursSchedule: record.h || hoursInfo.todayHours,
+    todayHours: hoursInfo.todayHours,
+    openStatusText: hoursInfo.openStatusText,
+    isOpenNow: hoursInfo.isOpenNow,
+    phone: record.ph,
+    website: record.w,
+    isHalal,
+    isVegetarian,
+    isSupper,
+    isHawker,
+    capsuleColor: pickCapsuleColor(record.t, record.r, isHawker),
+    travel,
+    receiptNo: `BLK888-${receiptSuffix}`,
+    issuedAtSgt: formattedSgt,
+  };
+}
+
+export function rollFromDataset(params: {
+  eateries: CompactEateryRecord[];
+  lat: number;
+  lng: number;
+  filters: GachaFilters;
+  excludeIds: string[];
+}): GachaRollResponse {
+  const { eateries, lat, lng, filters, excludeIds } = params;
+  const modeSpec = TRANSPORT_MODE_SPEC[filters.transportMode];
+
+  const allInRadius = filterSingaporeEateries({
+    eateries,
+    lat,
+    lng,
+    filters,
+  });
+
+  if (allInRadius.length === 0) {
+    throw new Error(
+      `0 eateries matched inside ${modeSpec.shortLabel} with your exact filters. Try toggling off "Open Right Now" / dietary filters, or switch to ${
+        filters.transportMode === "walk_near"
+          ? "1 km Walk"
+          : filters.transportMode === "walk_1km"
+          ? "Bus / MRT (1–3 km)"
+          : "Taxi / Grab (2–8 km)"
+      }!`
+    );
+  }
+
+  // For Bus or Taxi modes, prefer places beyond immediate walking range if available so it matches the transport choice
+  const preferredRing =
+    modeSpec.preferredMinMeters > 0
+      ? allInRadius.filter(
+          (m) => m.travel.roadMeters >= modeSpec.preferredMinMeters
+        )
+      : allInRadius;
+
+  const pool = preferredRing.length > 0 ? preferredRing : allInRadius;
+
+  const excludeSet = new Set(excludeIds);
+  let unseen = pool.filter((m) => !excludeSet.has(m.record.id));
+  let cycleReset = false;
+  if (unseen.length === 0) {
+    unseen = pool;
+    cycleReset = excludeIds.length > 0;
+  }
+
+  const chosen = unseen[Math.floor(Math.random() * unseen.length)];
+  const receipt = buildReceiptFromRecord(chosen);
+
+  return {
+    receipt,
+    totalMatchingInRadius: allInRadius.length,
+    source: "sg_full_dataset",
+    cycleReset,
+  };
 }

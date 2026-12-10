@@ -247,6 +247,51 @@ class GachaSoundEngine {
       osc.stop(now + delay + 0.22);
     });
   }
+
+  /** Realistic thermal receipt printer feed motor + crisp paper tear */
+  public playReceiptPrint(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Rapid thermal stepper motor ticks
+    for (let i = 0; i < 10; i++) {
+      const t = now + i * 0.026;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(420 + (i % 2) * 60, t);
+      gain.gain.setValueAtTime(0.035, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.018);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.02);
+    }
+
+    // Crisp filtered noise burst for paper tear at the end
+    const bufferSize = Math.floor(ctx.sampleRate * 0.09);
+    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      output[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+    }
+    const whiteNoise = ctx.createBufferSource();
+    whiteNoise.buffer = noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = "highpass";
+    filter.frequency.setValueAtTime(1800, now + 0.26);
+
+    const tearGain = ctx.createGain();
+    tearGain.gain.setValueAtTime(0.12, now + 0.26);
+    tearGain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+
+    whiteNoise.connect(filter);
+    filter.connect(tearGain);
+    tearGain.connect(ctx.destination);
+    whiteNoise.start(now + 0.26);
+  }
 }
 
 export const soundEngine = new GachaSoundEngine();

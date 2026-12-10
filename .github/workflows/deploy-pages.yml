@@ -33,7 +33,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build static export for GitHub Pages (Curated SG Demo Mode)
+      - name: Build static export for GitHub Pages (16,720 SG Eateries & OneMap Postal Dataset)
         env:
           GITHUB_PAGES: "true"
         run: |

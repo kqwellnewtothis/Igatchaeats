@@ -1,8 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import { Fredoka, Plus_Jakarta_Sans, Space_Mono } from "next/font/google";
+import {
+  Plus_Jakarta_Sans,
+  Space_Grotesk,
+  JetBrains_Mono,
+} from "next/font/google";
 import "./globals.css";
 
-const fredoka = Fredoka({
+const spaceGrotesk = Space_Grotesk({
   variable: "--font-display",
   subsets: ["latin"],
   weight: ["500", "600", "700"],
@@ -14,36 +18,35 @@ const plusJakarta = Plus_Jakarta_Sans({
   weight: ["400", "500", "600", "700"],
 });
 
-const spaceMono = Space_Mono({
+const jetbrainsMono = JetBrains_Mono({
   variable: "--font-mono",
   subsets: ["latin"],
-  weight: ["400", "700"],
+  weight: ["400", "500", "600", "700"],
 });
 
 export const viewport: Viewport = {
-  themeColor: "#FFF9F0",
+  themeColor: "#262320",
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
 };
 
 export const metadata: Metadata = {
-  title: "Igatchaeats · BLK 888 Singapore Food Gachapon",
+  title: "Igatchaeats · Singapore HDB Void Deck Makan Gachapon",
   description:
-    "Can't decide what to makan in Singapore? Drop a coin and spin the pastel HDB void deck Gachapon machine to roll a currently open hawker stall, cafe, or restaurant within walking distance!",
+    "16,720+ verified Singapore hawker stalls, kopitiams, cafes, and restaurants mapped to exact OneMap postal buildings. Spin the 3D void deck gachapon machine for an instant makan receipt by Walk, Bus, or Taxi.",
   keywords: [
     "Singapore food",
     "what to eat Singapore",
-    "makan gachapon",
-    "hawker food finder",
-    "HDB void deck",
+    "Singapore eateries",
+    "hawker finder Singapore",
+    "HDB void deck gachapon",
     "Igatchaeats",
-    "Singapore supper",
   ],
   openGraph: {
-    title: "Igatchaeats · BLK 888 Singapore Food Gachapon",
+    title: "Igatchaeats · Singapore HDB Void Deck Makan Gachapon",
     description:
-      "Insert a coin, twist the crank, and crack open a capsule for a currently open Singapore food spot within walking distance!",
+      "Insert a $1 coin, turn the 3D die-cast crank, and pull a makan receipt from 16,720+ real Singapore eateries.",
     type: "website",
     locale: "en_SG",
   },
@@ -57,9 +60,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${fredoka.variable} ${plusJakarta.variable} ${spaceMono.variable} h-full antialiased`}
+      className={`${spaceGrotesk.variable} ${plusJakarta.variable} ${jetbrainsMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full bg-[#FFF9F0] text-[#3D3535] selection:bg-[#FFD6BA] selection:text-[#3D3535] overflow-x-hidden">
+      <body className="min-h-full bg-[#1F1D1A] text-[#F5F2EB] selection:bg-[#13A453] selection:text-white overflow-x-hidden">
         {children}
       </body>
     </html>
