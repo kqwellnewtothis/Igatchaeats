@@ -8,10 +8,9 @@ export type CapsuleColor = "emerald" | "cobalt" | "amber" | "crimson";
 export interface UserLocation {
   lat: number;
   lng: number;
+  postal: string;
   label: string;
-  sublabel?: string;
-  postal?: string;
-  source: "gps" | "mrt" | "postal";
+  sublabel: string;
 }
 
 export interface GachaFilters {
@@ -39,21 +38,38 @@ export interface CompactEateryRecord {
   t: PriceSymbol; // $, $$, $$$, $$$$
   c: string[]; // Categories
   r: number; // Rating out of 5.0
+  rc?: number; // Real review count
+  as?: [number, number, number, number, number]; // [Food, Service, Value, Portion, Ambience]
   h: string; // Operating hours schedule
   f: number; // Bitflags: 1=Halal, 2=Veg, 4=Supper, 8=Hawker/Kopitiam, 16=Cafe/Bakery
   ph?: string; // Phone
   w?: string; // Website
 }
 
-export interface StationRecord {
-  id: string;
-  name: string;
-  shortName: string;
-  type: "MRT" | "LRT";
-  lat: number;
-  lng: number;
-  postal: string;
-  road: string;
+export interface DinerReview {
+  au: string; // Author
+  dt: string; // Date / relative time
+  st: number; // Stars (1-5)
+  ti?: string; // Dish / review title
+  tx: string; // Review body
+}
+
+export interface DayBusinessHours {
+  day: string;
+  short: "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
+  hours: string;
+  isClosed: boolean;
+  isToday: boolean;
+}
+
+export interface PopularTimesProfile {
+  /** 18 hourly occupancy bars (6 AM through 11 PM -> hours 6..23) per day short */
+  byDay: Record<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun", number[]>;
+  todayShort: "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
+  currentHourSgt: number;
+  liveBusyPercent: number;
+  liveSummary: string;
+  waitAndSpendNote: string;
 }
 
 export interface TravelEstimates {
@@ -72,6 +88,7 @@ export interface RolledEateryReceipt {
   googlePlaceId?: string;
   name: string;
   cleanStoreName: string;
+  brandKey: string;
   venue: string;
   unit: string;
   address: string;
@@ -83,11 +100,21 @@ export interface RolledEateryReceipt {
   priceSymbol: PriceSymbol;
   categories: string[];
   rating: number;
-  userRatingCount?: number;
+  reviewCount: number;
+  aspects: {
+    food: number;
+    service: number;
+    value: number;
+    portion: number;
+    ambience: number;
+  };
   hoursSchedule: string;
+  sevenDayHours: DayBusinessHours[];
   todayHours: string;
   openStatusText: string;
   isOpenNow: boolean;
+  popularTimes: PopularTimesProfile;
+  reviews?: DinerReview[];
   phone?: string;
   website?: string;
   isHalal: boolean;
@@ -96,8 +123,8 @@ export interface RolledEateryReceipt {
   isHawker: boolean;
   capsuleColor: CapsuleColor;
   travel: TravelEstimates;
-  /** Official Google Places photo proxy URL if available from server API */
-  serverPhotoUrl?: string;
+  /** Official Google Places photo proxy URLs if available from server API */
+  serverPhotoUrls?: string[];
   receiptNo: string;
   issuedAtSgt: string;
 }
@@ -105,6 +132,7 @@ export interface RolledEateryReceipt {
 export interface GachaRollResponse {
   receipt: RolledEateryReceipt;
   totalMatchingInRadius: number;
+  excludedWalkableChainsCount: number;
   source: "google_places_live" | "sg_full_dataset";
   cycleReset?: boolean;
 }

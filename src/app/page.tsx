@@ -1,35 +1,49 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { MapPin, ReceiptText, Volume2, VolumeX } from "lucide-react";
-import { FilterBar } from "@/components/FilterBar";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  GachaponMachine,
-  type MachinePhase,
-} from "@/components/GachaponMachine";
+  MapPin,
+  ReceiptText,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import { FilterBar } from "@/components/FilterBar";
 import { LocationModal } from "@/components/LocationModal";
 import { RevealModal } from "@/components/RevealModal";
+import {
+  ThreeGachaponMachine,
+  type GachaAnimStage,
+} from "@/components/ThreeGachaponMachine";
 import { VoidDeckScene } from "@/components/VoidDeckScene";
 import {
   executeGachaRoll,
   loadSingaporeEateries,
 } from "@/lib/sgDatasetClient";
-import { filterSingaporeEateries } from "@/lib/singapore";
+import {
+  filterSingaporeEateries,
+  TRANSPORT_MODE_SPEC,
+} from "@/lib/singapore";
 import { soundEngine } from "@/lib/sound";
 import type {
   CapsuleColor,
   CompactEateryRecord,
   GachaFilters,
+  GachaRollResponse,
   RolledEateryReceipt,
+  TransportMode,
   UserLocation,
 } from "@/lib/types";
 
-const RECENT_IDS_STORAGE_KEY = "igatchaeats_v2_recent_ids";
+const RECENT_IDS_STORAGE_KEY = "igatchaeats_v3_recent_ids";
+const SAVED_POSTAL_STORAGE_KEY = "igatchaeats_v3_postal_loc";
 const MAX_RECENT_MEMORY = 45;
 
 export default function IgatchaeatsHomePage() {
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
-  const [locationModalOpen, setLocationModalOpen] = useState<boolean>(true);
+  const [postalModalOpen, setPostalModalOpen] = useState<boolean>(true);
+  const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
+  const [jarOpen, setJarOpen] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [eateriesDataset, setEateriesDataset] = useState<
     CompactEateryRecord[] | null
@@ -45,33 +59,35 @@ export default function IgatchaeatsHomePage() {
     openNowOnly: true,
   });
 
-  const [coins, setCoins] = useState<number>(3);
-  const [phase, setPhase] = useState<MachinePhase>("idle");
+  const [stage, setStage] = useState<GachaAnimStage>("idle");
   const [droppedColor, setDroppedColor] = useState<CapsuleColor>("emerald");
-  const [pendingRoll, setPendingRoll] = useState<{
-    receipt: RolledEateryReceipt;
-    totalMatchingInRadius: number;
-    cycleReset?: boolean;
-  } | null>(null);
-  const [activeReceipt, setActiveReceipt] = useState<{
-    receipt: RolledEateryReceipt;
-    totalMatchingInRadius: number;
-    cycleReset?: boolean;
-  } | null>(null);
+  const pendingResultRef = useRef<GachaRollResponse | null>(null);
+  const [activeReceipt, setActiveReceipt] = useState<GachaRollResponse | null>(
+    null
+  );
   const [recentReceipts, setRecentReceipts] = useState<RolledEateryReceipt[]>(
     []
   );
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  // Hydrate sound preference, session memory & preload 16,720-eatery dataset (never auto-trigger GPS)
+  // Hydrate saved postal code, mute setting, session memory, and preload 16,720 eateries
   useEffect(() => {
     setIsMuted(soundEngine.isMuted());
 
     try {
-      const saved = window.localStorage.getItem(RECENT_IDS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
+      const savedLoc = window.localStorage.getItem(SAVED_POSTAL_STORAGE_KEY);
+      if (savedLoc) {
+        const parsedLoc = JSON.parse(savedLoc) as UserLocation;
+        if (parsedLoc?.postal && parsedLoc?.lat && parsedLoc?.lng) {
+          setUserLocation(parsedLoc);
+          setPostalModalOpen(false);
+        }
+      }
+
+      const savedIds = window.localStorage.getItem(RECENT_IDS_STORAGE_KEY);
+      if (savedIds) {
+        const parsed = JSON.parse(savedIds);
         if (Array.isArray(parsed)) {
           setRecentIds(parsed.filter((x): x is string => typeof x === "string"));
         }
@@ -85,15 +101,21 @@ export default function IgatchaeatsHomePage() {
       .catch(() => {});
   }, []);
 
-  // Compute live exact count of matching Singapore eateries within chosen transport radius
-  const matchingCount = useMemo(() => {
-    if (!userLocation || !eateriesDataset) return null;
-    return filterSingaporeEateries({
+  // Real-time filter & brand-proximity deduplication stats
+  const filterStats = useMemo(() => {
+    if (!userLocation || !eateriesDataset) {
+      return { matchingCount: null, excludedWalkableChainsCount: 0 };
+    }
+    const res = filterSingaporeEateries({
       eateries: eateriesDataset,
       lat: userLocation.lat,
       lng: userLocation.lng,
       filters,
-    }).length;
+    });
+    return {
+      matchingCount: res.matches.length,
+      excludedWalkableChainsCount: res.excludedWalkableChainsCount,
+    };
   }, [userLocation, eateriesDataset, filters]);
 
   const rememberPlaceId = useCallback((placeId: string) => {
@@ -108,74 +130,43 @@ export default function IgatchaeatsHomePage() {
           JSON.stringify(next)
         );
       } catch {
-        // ignore quota restriction
+        // ignore
       }
       return next;
     });
   }, []);
+
+  const handleSelectPostalLocation = (loc: UserLocation) => {
+    setUserLocation(loc);
+    setPostalModalOpen(false);
+    setErrorBanner(null);
+    try {
+      window.localStorage.setItem(
+        SAVED_POSTAL_STORAGE_KEY,
+        JSON.stringify(loc)
+      );
+    } catch {
+      // ignore
+    }
+  };
 
   const handleToggleMute = () => {
     const nextMuted = soundEngine.toggleMute();
     setIsMuted(nextMuted);
   };
 
-  const handleSelectLocation = (loc: UserLocation) => {
-    setUserLocation(loc);
-    setLocationModalOpen(false);
-    setErrorBanner(null);
-  };
-
-  // Step 1: Insert S$1 Coin
-  const handleInsertCoin = () => {
+  // Trigger the ~4-second Date-Gacha 3D sequence: Dial turns -> Capsule drops & Camera glides -> Capsule pops -> Receipt unfolds
+  const handlePressDial = async () => {
     if (!userLocation) {
-      setLocationModalOpen(true);
+      setPostalModalOpen(true);
       return;
     }
-    if (phase !== "idle" || coins <= 0) return;
+    if (stage !== "idle") return;
 
     setErrorBanner(null);
-    soundEngine.playCoinClink();
-    setCoins((c) => Math.max(0, c - 1));
-    setPhase("inserting_coin");
+    setStage("dialing");
 
-    window.setTimeout(() => {
-      setPhase("ready_to_crank");
-    }, 520);
-  };
-
-  const handleRefillCoins = () => {
-    soundEngine.playRefillChime();
-    setErrorBanner(null);
-    setCoins(3);
-  };
-
-  // Step 2: Turn 3D Chrome Knob 360°
-  const handleTriggerCrank = async () => {
-    if (!userLocation) {
-      setLocationModalOpen(true);
-      return;
-    }
-    if (phase !== "ready_to_crank") return;
-
-    setErrorBanner(null);
-    setPhase("cranking");
-
-    const tickTimers: number[] = [];
-    for (let i = 0; i < 7; i++) {
-      const id = window.setTimeout(() => {
-        soundEngine.playCrankTick(i);
-        if (typeof navigator !== "undefined" && "vibrate" in navigator) {
-          try {
-            navigator.vibrate(10);
-          } catch {
-            // ignore vibration restriction
-          }
-        }
-      }, i * 140);
-      tickTimers.push(id);
-    }
-
-    const minSpinDelay = new Promise((resolve) =>
+    const dialTurnDelay = new Promise((resolve) =>
       window.setTimeout(resolve, 1050)
     );
 
@@ -187,109 +178,140 @@ export default function IgatchaeatsHomePage() {
           filters,
           excludeIds: recentIds,
         }),
-        minSpinDelay,
+        dialTurnDelay,
       ]);
 
+      pendingResultRef.current = rollRes;
       setDroppedColor(rollRes.receipt.capsuleColor);
-      setPendingRoll({
-        receipt: rollRes.receipt,
-        totalMatchingInRadius: rollRes.totalMatchingInRadius,
-        cycleReset: rollRes.cycleReset,
-      });
+      rememberPlaceId(rollRes.receipt.id);
 
-      soundEngine.playCapsuleThud();
-      setPhase("capsule_dropped");
+      // Transition to capsule drop + 3D camera glide-in (1.2s)
+      setStage("dropping");
+      window.setTimeout(() => {
+        // Transition to capsule glow + 3D shell pop + rising paper slip (~0.95s)
+        soundEngine.playReceiptPrint();
+        setStage("opening");
+      }, 1220);
     } catch (err) {
-      tickTimers.forEach((t) => window.clearTimeout(t));
-      setCoins((c) => Math.min(3, c + 1));
-      setPhase("idle");
+      setStage("idle");
       setErrorBanner(
         err instanceof Error
           ? err.message
-          : "No matching eateries in this exact radius — coin refunded!"
+          : "No matching eateries in this distance ring — adjust filters at top-left!"
       );
     }
   };
 
-  // Step 3: Crack Open Capsule & Print Makan Receipt
-  const handleCrackCapsule = () => {
-    if (phase !== "capsule_dropped" || !pendingRoll) return;
+  const handleAnimationReadyToReveal = useCallback(() => {
+    const res = pendingResultRef.current;
+    if (!res) {
+      setStage("idle");
+      return;
+    }
+    setStage("revealed");
+    setActiveReceipt(res);
+    setRecentReceipts((prev) =>
+      [res.receipt, ...prev.filter((r) => r.id !== res.receipt.id)].slice(0, 8)
+    );
+  }, []);
 
-    soundEngine.playReceiptPrint();
-    setPhase("cracking");
-    rememberPlaceId(pendingRoll.receipt.id);
-
-    window.setTimeout(() => {
-      setActiveReceipt(pendingRoll);
-      setRecentReceipts((prev) =>
-        [
-          pendingRoll.receipt,
-          ...prev.filter((r) => r.id !== pendingRoll.receipt.id),
-        ].slice(0, 5)
-      );
-      setPendingRoll(null);
-      setPhase("idle");
-    }, 420);
+  const handleCloseReceipt = () => {
+    setActiveReceipt(null);
+    pendingResultRef.current = null;
+    setStage("idle");
   };
 
+  const quickSetTransport = (mode: TransportMode) => {
+    if (stage !== "idle") return;
+    soundEngine.playUiTap();
+    setErrorBanner(null);
+    setFilters((f) => ({ ...f, transportMode: mode }));
+  };
+
+  const modeSpec = TRANSPORT_MODE_SPEC[filters.transportMode];
+
   return (
-    <div className="relative min-h-dvh flex flex-col justify-between">
-      {/* Photorealistic 3D Singapore HDB Downstairs Void Deck Environment */}
+    <div className="relative h-dvh w-screen overflow-hidden flex flex-col justify-between">
+      {/* Photorealistic 3D Singapore HDB Void Deck Downstairs Backdrop */}
       <VoidDeckScene />
 
       {/* =================================================================== */}
-      {/* TOP HARDWARE HUD: BLOCK SIGN · EXACT LOCATION PIN · AUDIO TOGGLE    */}
+      {/* MINIMALIST FLOATING TOP CHROME (DATE-GACHA STYLE: CLEAN & SPACIOUS) */}
       {/* =================================================================== */}
-      <header className="relative z-10 mx-auto flex w-full max-w-2xl flex-col items-center gap-1.5 px-3 pt-3 sm:pt-4">
-        <div className="hud-panel flex w-full items-center justify-between gap-2 rounded-2xl px-3 py-2">
-          {/* Block Plate & Brand */}
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="shrink-0 rounded-md bg-[#13A453] px-1.5 sm:px-2 py-0.5 font-receipt text-[10px] sm:text-[11px] font-bold tracking-wider text-white shadow-xs">
-              SG · 888
-            </span>
-            <div className="min-w-0">
-              <h1 className="font-display text-sm sm:text-base font-bold tracking-tight text-white leading-none truncate">
-                Igatchaeats
-              </h1>
-              <p className="hidden sm:block mt-0.5 font-receipt text-[9px] text-neutral-400 truncate">
-                16,720 VERIFIED SG EATERIES · ONEMAP EXACT
-              </p>
-            </div>
-          </div>
-
-          {/* Right Controls: Pinned Location + Mute */}
-          <div className="flex items-center gap-1.5 shrink-0">
+      <header className="relative z-20 mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-3 pt-3">
+        <div className="flex w-full items-center justify-between gap-2">
+          {/* Top-Left: Filter Sliders + Active Postal Summary */}
+          <div className="flex items-center gap-1.5 min-w-0">
             <button
-              id="open-location-picker-btn"
+              id="open-filters-btn"
               type="button"
               onClick={() => {
                 soundEngine.playUiTap();
-                setLocationModalOpen(true);
+                setFiltersOpen(true);
               }}
-              title={
-                userLocation?.sublabel ||
-                "Pin exact Singapore postal code, MRT station, or GPS"
-              }
-              className="inline-flex max-w-[148px] sm:max-w-[240px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-white/16 transition cursor-pointer"
+              aria-label="Open distance, spend, and dietary filters"
+              className="hud-panel inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-white hover:bg-neutral-900/90 transition cursor-pointer shrink-0"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-amber-300" />
+              <span className="hidden sm:inline">Filters</span>
+              {filterStats.matchingCount !== null && (
+                <span
+                  id="live-matching-eateries-count"
+                  className="rounded bg-emerald-500/25 px-1.5 py-0.5 font-receipt text-[10px] font-bold text-emerald-300"
+                >
+                  {filterStats.matchingCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              id="open-postal-picker-btn"
+              type="button"
+              onClick={() => {
+                soundEngine.playUiTap();
+                setPostalModalOpen(true);
+              }}
+              title="Change 6-digit Singapore postal code"
+              className="hud-panel inline-flex max-w-[165px] sm:max-w-[240px] items-center gap-1.5 rounded-xl px-2.5 h-9 text-xs font-semibold text-white hover:bg-neutral-900/90 transition cursor-pointer"
             >
               <MapPin className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              <span className="truncate">
-                {userLocation ? userLocation.label : "Pin SG Location"}
+              <span className="truncate font-receipt text-[11px]">
+                {userLocation
+                  ? `S${userLocation.postal} · ${userLocation.label}`
+                  : "Enter SG Postal"}
               </span>
             </button>
+          </div>
+
+          {/* Center Brand */}
+          <h1 className="hidden md:block font-display text-base font-bold tracking-tight text-white drop-shadow">
+            Igatchaeats
+          </h1>
+
+          {/* Top-Right: Pulled Receipts Jar + Mute Toggle */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {recentReceipts.length > 0 && (
+              <button
+                id="open-receipts-jar-btn"
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiTap();
+                  setJarOpen((v) => !v);
+                }}
+                className="hud-panel inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 font-receipt text-[11px] font-bold text-neutral-100 hover:bg-neutral-900/90 transition cursor-pointer"
+              >
+                <ReceiptText className="h-3.5 w-3.5 text-amber-300" />
+                <span>JAR {recentReceipts.length}</span>
+              </button>
+            )}
 
             <button
               id="toggle-sound-mute-btn"
               type="button"
               onClick={handleToggleMute}
-              aria-label={
-                isMuted ? "Unmute sound effects" : "Mute sound effects"
-              }
-              title={isMuted ? "Unmute machine audio" : "Mute machine audio"}
-              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition cursor-pointer ${
-                isMuted
-                  ? "border-white/10 bg-black/30 text-neutral-500"
-                  : "border-amber-400/40 bg-amber-400/15 text-amber-300"
+              aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+              className={`hud-panel inline-flex h-9 w-9 items-center justify-center rounded-xl transition cursor-pointer ${
+                isMuted ? "text-neutral-500" : "text-amber-300"
               }`}
             >
               {isMuted ? (
@@ -300,87 +322,121 @@ export default function IgatchaeatsHomePage() {
             </button>
           </div>
         </div>
-      </header>
 
-      {/* =================================================================== */}
-      {/* MAIN VOID DECK STAGE: FILTER CONSOLE + 3D BOXY GACHAPON MACHINE     */}
-      {/* =================================================================== */}
-      <main className="relative z-10 mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center gap-2.5 px-3 py-2">
-        <FilterBar
-          filters={filters}
-          matchingCount={matchingCount}
-          disabled={phase !== "idle" && phase !== "ready_to_crank"}
-          onChange={(next) => {
-            setErrorBanner(null);
-            setFilters(next);
-          }}
-        />
-
-        <GachaponMachine
-          phase={phase}
-          coins={coins}
-          droppedColor={droppedColor}
-          matchingCount={matchingCount}
-          transportMode={filters.transportMode}
-          errorBanner={errorBanner}
-          onInsertCoin={handleInsertCoin}
-          onRefillCoins={handleRefillCoins}
-          onTriggerCrank={handleTriggerCrank}
-          onCrackCapsule={handleCrackCapsule}
-        />
-
-        {/* Recent Pulled Receipts Strip */}
-        {recentReceipts.length > 0 && (
-          <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5 max-w-md">
-            <span className="inline-flex items-center gap-1 font-receipt text-[10px] font-semibold text-neutral-300 mr-0.5">
-              <ReceiptText className="h-3 w-3 text-amber-300" />
-              RECEIPTS:
-            </span>
-            {recentReceipts.map((rec) => (
+        {/* Quick 1-Tap Transport Ring Switcher Bar */}
+        <div className="mx-auto inline-flex items-center gap-1 rounded-full bg-black/50 p-1 border border-white/12 backdrop-blur-md">
+          {(
+            [
+              ["walk_near", "≤550m Walk"],
+              ["walk_1km", "1km Walk"],
+              ["bus", "Bus / MRT"],
+              ["taxi", "Car / Taxi"],
+            ] as const
+          ).map(([mode, label]) => {
+            const active = filters.transportMode === mode;
+            return (
               <button
-                key={rec.id}
+                key={mode}
+                id={`quick-mode-${mode}`}
+                type="button"
+                onClick={() => quickSetTransport(mode)}
+                className={`rounded-full px-2.5 py-1 font-receipt text-[10px] font-bold transition cursor-pointer ${
+                  active
+                    ? "bg-[#14A353] text-white shadow-xs"
+                    : "text-neutral-300 hover:text-white"
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Pulled Receipts Quick History Popover */}
+        {jarOpen && recentReceipts.length > 0 && (
+          <div className="hud-panel mx-auto mt-1 w-full max-w-sm rounded-xl p-2.5 space-y-1">
+            <div className="font-receipt text-[10px] font-bold text-neutral-400 px-1">
+              RECENT PULLED RECEIPTS
+            </div>
+            {recentReceipts.map((r) => (
+              <button
+                key={r.id}
                 type="button"
                 onClick={() => {
-                  soundEngine.playUiTap();
+                  setJarOpen(false);
                   setActiveReceipt({
-                    receipt: rec,
-                    totalMatchingInRadius: matchingCount ?? 1,
+                    receipt: r,
+                    totalMatchingInRadius: filterStats.matchingCount ?? 1,
+                    excludedWalkableChainsCount:
+                      filterStats.excludedWalkableChainsCount,
+                    source: "sg_full_dataset",
                   });
+                  setStage("revealed");
                 }}
-                className="rounded-md border border-white/15 bg-[#FAF8F2]/92 px-2 py-0.5 font-receipt text-[10px] font-bold text-neutral-900 hover:bg-white transition truncate max-w-[155px] cursor-pointer shadow-xs"
+                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs hover:bg-white/10 transition cursor-pointer"
               >
-                {rec.cleanStoreName}
+                <span className="font-semibold text-white truncate">
+                  {r.cleanStoreName}
+                </span>
+                <span className="shrink-0 font-receipt text-[10px] text-emerald-300 ml-2">
+                  ~S${r.pricePax} · {formatShortDist(r.travel.walkMeters)}
+                </span>
               </button>
             ))}
           </div>
         )}
+      </header>
+
+      {/* =================================================================== */}
+      {/* FULL-SCREEN THREE.JS 3D GACHAPON MACHINE STAGE                      */}
+      {/* =================================================================== */}
+      <main className="relative z-10 flex-1 min-h-0 w-full flex flex-col">
+        <ThreeGachaponMachine
+          stage={stage}
+          droppedColor={droppedColor}
+          matchingCount={filterStats.matchingCount}
+          distanceLabel={modeSpec.shortLabel}
+          errorBanner={errorBanner}
+          onPressDial={handlePressDial}
+          onAnimationReadyToReveal={handleAnimationReadyToReveal}
+        />
       </main>
 
-      {/* =================================================================== */}
-      {/* FOOTER                                                              */}
-      {/* =================================================================== */}
-      <footer className="relative z-10 mx-auto w-full max-w-2xl px-4 pb-2.5 pt-0.5 text-center font-receipt text-[10px] text-neutral-300/75">
-        HDB Void Deck Makan Gachapon · OneMap Postal Verified · Zero Location
-        Storage
-      </footer>
-
-      {/* Exact Singapore Postal / MRT / GPS Location Modal */}
+      {/* 6-Digit Singapore Postal Code Modal (No GPS button!) */}
       <LocationModal
-        isOpen={locationModalOpen}
+        isOpen={postalModalOpen}
         currentLocation={userLocation}
-        onSelectLocation={handleSelectLocation}
-        onClose={userLocation ? () => setLocationModalOpen(false) : undefined}
+        onSelectLocation={handleSelectPostalLocation}
+        onClose={userLocation ? () => setPostalModalOpen(false) : undefined}
       />
 
-      {/* Unrolling Singapore Thermal Makan Receipt Modal */}
+      {/* Slide-Down Distance, Spend & Dietary Preferences Sheet */}
+      <FilterBar
+        isOpen={filtersOpen}
+        filters={filters}
+        matchingCount={filterStats.matchingCount}
+        excludedWalkableChainsCount={filterStats.excludedWalkableChainsCount}
+        disabled={stage !== "idle"}
+        onChange={(next) => {
+          setErrorBanner(null);
+          setFilters(next);
+        }}
+        onClose={() => setFiltersOpen(false)}
+      />
+
+      {/* Unfolding Google Business Directory Thermal Makan Receipt */}
       <RevealModal
         receipt={activeReceipt?.receipt ?? null}
         userLocation={userLocation}
         selectedTransportMode={filters.transportMode}
         totalMatchingInRadius={activeReceipt?.totalMatchingInRadius}
         cycleReset={activeReceipt?.cycleReset}
-        onSpinAgain={() => setActiveReceipt(null)}
+        onSpinAgain={handleCloseReceipt}
       />
     </div>
   );
+}
+
+function formatShortDist(m: number): string {
+  return m < 1000 ? `${m}m` : `${(m / 1000).toFixed(1)}km`;
 }

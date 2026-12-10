@@ -3,17 +3,25 @@
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  BarChart3,
   Bus,
+  Camera,
   CarTaxiFront,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Copy,
   ExternalLink,
   Footprints,
   Globe,
-  ImageIcon,
+  MapPin,
+  MessageSquareQuote,
   Phone,
   RotateCcw,
   Share2,
+  Star,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -23,6 +31,7 @@ import {
 import { formatMeters, TRANSPORT_MODE_SPEC } from "@/lib/singapore";
 import { soundEngine } from "@/lib/sound";
 import type {
+  DayBusinessHours,
   RolledEateryReceipt,
   TransportMode,
   UserLocation,
@@ -37,6 +46,17 @@ interface RevealModalProps {
   onSpinAgain: () => void;
 }
 
+type MediaTab = "photo" | "streetview" | "map";
+const DAY_TABS: Array<DayBusinessHours["short"]> = [
+  "Mon",
+  "Tue",
+  "Wed",
+  "Thu",
+  "Fri",
+  "Sat",
+  "Sun",
+];
+
 export function RevealModal({
   receipt,
   userLocation,
@@ -48,35 +68,37 @@ export function RevealModal({
   const [photoResult, setPhotoResult] = useState<RealStorePhotoResult | null>(
     null
   );
-  const [photoLoading, setPhotoLoading] = useState<boolean>(false);
-  const [photoFailed, setPhotoFailed] = useState<boolean>(false);
-  const [copiedAddr, setCopiedAddr] = useState<boolean>(false);
-  const [copiedShare, setCopiedShare] = useState<boolean>(false);
-  const [showAllHours, setShowAllHours] = useState<boolean>(false);
+  const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  const [mediaTab, setMediaTab] = useState<MediaTab>("streetview");
+  const [hoursExpanded, setHoursExpanded] = useState(false);
+  const [crowdDay, setCrowdDay] = useState<DayBusinessHours["short"]>("Fri");
+  const [copiedAddr, setCopiedAddr] = useState(false);
+  const [copiedShare, setCopiedShare] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     if (!receipt) return;
 
     setPhotoResult(null);
-    setPhotoFailed(false);
-    setPhotoLoading(true);
+    setActivePhotoIdx(0);
+    setMediaTab(
+      receipt.serverPhotoUrls && receipt.serverPhotoUrls.length > 0
+        ? "photo"
+        : "streetview"
+    );
+    setHoursExpanded(false);
+    setCrowdDay(receipt.popularTimes.todayShort);
     setCopiedAddr(false);
     setCopiedShare(false);
-    setShowAllHours(false);
 
     resolveRealStorePhoto(receipt)
       .then((res) => {
-        if (!cancelled) {
+        if (!cancelled && res && res.imageUrls.length > 0) {
           setPhotoResult(res);
-          setPhotoLoading(false);
+          setMediaTab("photo");
         }
       })
-      .catch(() => {
-        if (!cancelled) {
-          setPhotoLoading(false);
-        }
-      });
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -85,7 +107,9 @@ export function RevealModal({
 
   if (!receipt || !userLocation) return null;
 
-  const { travel } = receipt;
+  const { travel, popularTimes } = receipt;
+  const activeBars = popularTimes.byDay[crowdDay] || new Array(18).fill(0);
+  const isViewingTodayCrowd = crowdDay === popularTimes.todayShort;
 
   const buildDirectionsUrl = (mode: "walking" | "transit" | "driving") => {
     const params = new URLSearchParams({
@@ -104,17 +128,19 @@ export function RevealModal({
     TRANSPORT_MODE_SPEC[selectedTransportMode].googleTravelMode;
   const primaryDirectionsUrl = buildDirectionsUrl(primaryGoogleTravelMode);
 
-  // Direct Google Maps Business Page & Store Photos Search
-  const googleStoreListingUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+  const googleStoreDirectoryUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
     `${receipt.cleanStoreName} ${receipt.address}`
   )}`;
 
-  const googleStoreImagesUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
-    `${receipt.cleanStoreName} ${receipt.venue || receipt.area} Singapore`
+  const googlePhotosSearchUrl = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(
+    `"${receipt.cleanStoreName}" ${receipt.venue || receipt.area} Singapore food`
   )}`;
 
-  // Live Zoom-18 Google Maps Named Store Embed
-  const embedMapUrl = (() => {
+  // Live Google Maps 360° Street View camera right outside the store's exact OneMap coordinates
+  const streetViewEmbedUrl = `https://www.google.com/maps?layer=c&cbll=${receipt.lat},${receipt.lng}&cbp=12,0,0,0,0&output=svembed`;
+
+  // Live Google Business Directory Map Pin at Zoom 18
+  const directoryMapEmbedUrl = (() => {
     const embedKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_EMBED_KEY?.trim();
     if (embedKey) {
       const dest = receipt.googlePlaceId
@@ -126,9 +152,8 @@ export function RevealModal({
         dest
       )}&mode=${primaryGoogleTravelMode}`;
     }
-    const storeQuery = `${receipt.cleanStoreName}, ${receipt.address}`;
-    return `https://maps.google.com/maps?hl=en&q=${encodeURIComponent(
-      storeQuery
+    return `https://www.google.com/maps?hl=en&q=${encodeURIComponent(
+      `${receipt.cleanStoreName}, ${receipt.address}`
     )}&z=18&output=embed`;
   })();
 
@@ -143,55 +168,46 @@ export function RevealModal({
       .join(", ");
     try {
       await navigator.clipboard.writeText(full);
-      setCopiedAddr(true);
-      setTimeout(() => setCopiedAddr(false), 2000);
     } catch {
-      setCopiedAddr(true);
-      setTimeout(() => setCopiedAddr(false), 2000);
+      // ignore
     }
+    setCopiedAddr(true);
+    setTimeout(() => setCopiedAddr(false), 2000);
   };
 
   const handleShareReceipt = async () => {
     soundEngine.playUiTap();
     const text = [
       `🧾 IGATCHAEATS MAKAN RECEIPT (${receipt.receiptNo})`,
-      `📍 ${receipt.name}${receipt.unit ? ` (${receipt.unit})` : ""}`,
+      `📍 ${receipt.cleanStoreName}${receipt.unit ? ` (${receipt.unit})` : ""}`,
       `🏢 ${receipt.address}`,
-      `💵 ~S$${receipt.pricePax}/pax (${receipt.priceSymbol}) · ★ ${receipt.rating.toFixed(1)}`,
-      `🕒 ${receipt.openStatusText}`,
-      `🚶 Walk: ${travel.walkMinutes} min (${formatMeters(travel.walkMeters)}) | 🚌 Bus: ${travel.busMinutes} min | 🚕 Cab: ${travel.taxiMinutes} min (${travel.taxiFareRange})`,
-      `🗺️ Directions: ${primaryDirectionsUrl}`,
+      `⭐ ${receipt.rating.toFixed(1)} (${receipt.reviewCount} reviews) · ~S$${receipt.pricePax}/pax (${receipt.priceSymbol})`,
+      `🕒 ${receipt.openStatusText} · ${popularTimes.liveSummary}`,
+      `🚶 Walk ${travel.walkMinutes}m (${formatMeters(travel.walkMeters)}) | 🚌 Bus ${travel.busMinutes}m | 🚕 Car ${travel.taxiMinutes}m (${travel.taxiFareRange})`,
+      `🗺️ Route: ${primaryDirectionsUrl}`,
     ].join("\n");
 
     if (typeof navigator !== "undefined" && navigator.share) {
       try {
         await navigator.share({
-          title: `Makan Receipt · ${receipt.cleanStoreName}`,
+          title: `${receipt.cleanStoreName} · Igatchaeats`,
           text,
           url: primaryDirectionsUrl,
         });
         return;
       } catch {
-        // user cancelled or unavailable
+        // fallback to clipboard
       }
     }
 
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedShare(true);
-      setTimeout(() => setCopiedShare(false), 2400);
     } catch {
-      setCopiedShare(true);
-      setTimeout(() => setCopiedShare(false), 2400);
+      // ignore
     }
+    setCopiedShare(true);
+    setTimeout(() => setCopiedShare(false), 2400);
   };
-
-  const dietaryFlags = [
-    receipt.isHawker ? "HAWKER / KOPITIAM" : "RESTAURANT / CAFE",
-    receipt.isHalal ? "HALAL" : null,
-    receipt.isVegetarian ? "VEGETARIAN" : null,
-    receipt.isSupper ? "LATE-NIGHT / SUPPER" : null,
-  ].filter(Boolean) as string[];
 
   return (
     <AnimatePresence>
@@ -200,37 +216,41 @@ export function RevealModal({
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
-        className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-2.5 sm:p-5"
+        onClick={() => {
+          soundEngine.playUiTap();
+          onSpinAgain();
+        }}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/52 backdrop-blur-[2px] p-2.5 sm:p-5"
       >
-        {/* Thermal Receipt Unrolling Container */}
+        {/* Unfolding Thermal Google-Directory Receipt (tapping outside dismisses!) */}
         <motion.div
           id="reveal-receipt-modal"
           role="dialog"
           aria-modal="true"
           aria-labelledby="receipt-store-name"
-          initial={{ opacity: 0, y: -36, scaleY: 0.72 }}
-          animate={{ opacity: 1, y: 0, scaleY: 1 }}
-          exit={{ opacity: 0, y: 18, scale: 0.96 }}
+          initial={{ opacity: 0, y: 42, scale: 0.9 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 28, scale: 0.94 }}
           transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
-          style={{ transformOrigin: "top center" }}
-          className="relative flex w-full max-w-[440px] flex-col max-h-[93vh]"
+          onClick={(e) => e.stopPropagation()}
+          className="relative flex w-full max-w-[456px] flex-col max-h-[90dvh]"
         >
-          {/* Top Serrated Paper Edge */}
+          {/* Serrated Paper Top */}
           <div className="receipt-zigzag-top shrink-0" />
 
-          {/* Main Thermal Paper Slip */}
-          <div className="receipt-surface overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3">
-            {/* Close Button */}
-            <div className="flex items-start justify-between border-b border-dashed border-neutral-400 pb-2.5">
+          {/* Scrollable Thermal Google-Directory Body */}
+          <div className="receipt-surface overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
+            {/* 1. RECEIPT SLIP META HEADER */}
+            <div className="flex items-start justify-between border-b border-dashed border-neutral-400 pb-2">
               <div className="font-receipt text-[10px] leading-tight text-neutral-600 space-y-0.5">
                 <div className="font-bold text-neutral-900 tracking-wider text-[11px]">
-                  IGATCHAEATS · SG MAKAN DISPATCH
+                  IGATCHAEATS · GOOGLE DIRECTORY RECEIPT
                 </div>
                 <div>
-                  SLIP #{receipt.receiptNo} · {receipt.issuedAtSgt}
+                  #{receipt.receiptNo} · {receipt.issuedAtSgt}
                 </div>
-                <div className="truncate max-w-[310px]">
-                  FROM: {userLocation.label.toUpperCase()}
+                <div className="truncate max-w-[320px]">
+                  ORIGIN: S{userLocation.postal} ({userLocation.label.toUpperCase()})
                 </div>
               </div>
 
@@ -242,24 +262,134 @@ export function RevealModal({
                   onSpinAgain();
                 }}
                 aria-label="Close receipt"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-neutral-400/70 bg-white/70 text-neutral-800 hover:bg-neutral-200 cursor-pointer"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-neutral-400/70 bg-white/80 text-neutral-800 hover:bg-neutral-200 cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            {/* FULL STORE / LOCATION IDENTITY BLOCK */}
+            {/* 2. GOOGLE DIRECTORY HERO MEDIA: 360° STREET VIEW STOREFRONT · VERIFIED PHOTO · MAP PIN */}
+            <div className="space-y-1.5">
+              {/* Media Mode Selector Tabs */}
+              <div className="flex items-center justify-between gap-1">
+                <div className="inline-flex rounded-lg border border-neutral-300 bg-neutral-200/70 p-0.5 font-receipt text-[10px] font-bold">
+                  {photoResult && photoResult.imageUrls.length > 0 && (
+                    <button
+                      id="tab-media-photo"
+                      type="button"
+                      onClick={() => setMediaTab("photo")}
+                      className={`rounded-md px-2 py-1 transition cursor-pointer ${
+                        mediaTab === "photo"
+                          ? "bg-neutral-900 text-[#FAF8F2]"
+                          : "text-neutral-700 hover:text-neutral-950"
+                      }`}
+                    >
+                      Store Photo
+                    </button>
+                  )}
+                  <button
+                    id="tab-media-streetview"
+                    type="button"
+                    onClick={() => setMediaTab("streetview")}
+                    className={`rounded-md px-2 py-1 transition cursor-pointer ${
+                      mediaTab === "streetview"
+                        ? "bg-neutral-900 text-[#FAF8F2]"
+                        : "text-neutral-700 hover:text-neutral-950"
+                    }`}
+                  >
+                    360° Storefront
+                  </button>
+                  <button
+                    id="tab-media-map"
+                    type="button"
+                    onClick={() => setMediaTab("map")}
+                    className={`rounded-md px-2 py-1 transition cursor-pointer ${
+                      mediaTab === "map"
+                        ? "bg-neutral-900 text-[#FAF8F2]"
+                        : "text-neutral-700 hover:text-neutral-950"
+                    }`}
+                  >
+                    Map Pin
+                  </button>
+                </div>
+
+                <a
+                  id="google-dish-photos-link"
+                  href={googlePhotosSearchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border border-neutral-400 bg-white px-2 py-1 font-receipt text-[10px] font-bold text-neutral-900 hover:bg-neutral-100"
+                >
+                  <Camera className="h-3 w-3" />
+                  Dish Photos ↗
+                </a>
+              </div>
+
+              {/* Active Media Viewport */}
+              <div className="relative h-44 sm:h-48 w-full overflow-hidden rounded-lg border border-neutral-400 bg-neutral-900">
+                {mediaTab === "photo" &&
+                photoResult &&
+                photoResult.imageUrls[activePhotoIdx] ? (
+                  <>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={photoResult.imageUrls[activePhotoIdx]}
+                      alt={photoResult.caption}
+                      referrerPolicy="no-referrer"
+                      onError={() => setMediaTab("streetview")}
+                      className="h-full w-full object-cover"
+                    />
+                    {photoResult.imageUrls.length > 1 && (
+                      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-1.5 rounded-full bg-black/60 px-2 py-1">
+                        {photoResult.imageUrls.map((u, idx) => (
+                          <button
+                            key={u}
+                            type="button"
+                            onClick={() => setActivePhotoIdx(idx)}
+                            aria-label={`Photo ${idx + 1}`}
+                            className={`h-2 w-2 rounded-full ${
+                              idx === activePhotoIdx
+                                ? "bg-white"
+                                : "bg-white/40"
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    <span className="absolute bottom-1.5 right-2 rounded bg-black/70 px-1.5 py-0.5 font-receipt text-[9px] text-neutral-200">
+                      {photoResult.caption}
+                    </span>
+                  </>
+                ) : mediaTab === "streetview" ? (
+                  <iframe
+                    title={`Google 360 Street View of ${receipt.cleanStoreName}`}
+                    src={streetViewEmbedUrl}
+                    loading="lazy"
+                    referrerPolicy="no-referrer-when-downgrade"
+                    className="h-full w-full border-0"
+                    allowFullScreen
+                  />
+                ) : (
+                  <iframe
+                    title={`Google Directory Map of ${receipt.cleanStoreName}`}
+                    src={directoryMapEmbedUrl}
+                    loading="lazy"
+                    referrerPolicy="no-referrer-when-downgrade"
+                    className="h-full w-full border-0"
+                    allowFullScreen
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* 3. STORE NAME, GOOGLE DIRECTORY RATING, PRICE TAG & FULL ADDRESS */}
             <div className="space-y-1.5 border-b-2 border-neutral-900 pb-3">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-receipt text-[10px] font-bold uppercase tracking-wider text-neutral-600">
-                  {receipt.area}
-                  {typeof totalMatchingInRadius === "number"
-                    ? ` · 1 OF ${totalMatchingInRadius} IN RANGE`
-                    : ""}
+                  {receipt.categories.slice(0, 2).join(" · ")} · {receipt.area}
                 </span>
-
                 {receipt.unit && (
-                  <span className="rounded-xs border border-neutral-900 bg-neutral-900 px-2 py-0.5 font-receipt text-[11px] font-bold text-[#FAF8F2]">
+                  <span className="rounded-xs bg-neutral-900 px-2 py-0.5 font-receipt text-[10px] font-bold text-[#FAF8F2]">
                     UNIT {receipt.unit}
                   </span>
                 )}
@@ -272,24 +402,49 @@ export function RevealModal({
                 {receipt.cleanStoreName}
               </h2>
 
+              {/* Google Directory Rating Row: 4.4 ★★★★★ (186) · ~S$10/pax ($) */}
+              <div className="flex flex-wrap items-center gap-2 font-receipt text-xs">
+                <span className="inline-flex items-center gap-1 font-bold text-neutral-950">
+                  <span>{receipt.rating.toFixed(1)}</span>
+                  <span className="inline-flex text-amber-500">
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <Star
+                        key={s}
+                        className={`h-3.5 w-3.5 ${
+                          s <= Math.round(receipt.rating)
+                            ? "fill-amber-500 text-amber-500"
+                            : "text-neutral-300"
+                        }`}
+                      />
+                    ))}
+                  </span>
+                  <span className="font-normal text-neutral-600">
+                    ({receipt.reviewCount.toLocaleString()})
+                  </span>
+                </span>
+                <span className="text-neutral-400">·</span>
+                <span className="font-bold text-neutral-900">
+                  ~S${receipt.pricePax}/pax ({receipt.priceSymbol})
+                </span>
+              </div>
+
               {receipt.venue &&
                 receipt.venue.toLowerCase() !==
                   receipt.cleanStoreName.toLowerCase() && (
                   <div className="font-receipt text-xs font-bold text-[#0F7A3D]">
-                    @ {receipt.venue}
+                    Located in: {receipt.venue}
                   </div>
                 )}
 
-              {/* Full Street Address & 6-Digit Postal Code + Copy */}
               <div className="flex items-start justify-between gap-2 pt-0.5">
-                <p className="font-receipt text-xs text-neutral-800 leading-relaxed">
-                  {receipt.address}
-                </p>
+                <div className="flex items-start gap-1.5 font-receipt text-xs text-neutral-800">
+                  <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neutral-700" />
+                  <span>{receipt.address}</span>
+                </div>
                 <button
                   id="copy-address-btn"
                   type="button"
                   onClick={handleCopyAddress}
-                  title="Copy full address"
                   className="shrink-0 inline-flex items-center gap-1 rounded border border-neutral-400 bg-white px-2 py-1 font-receipt text-[10px] font-bold text-neutral-800 hover:bg-neutral-100 cursor-pointer"
                 >
                   {copiedAddr ? (
@@ -305,136 +460,13 @@ export function RevealModal({
                   )}
                 </button>
               </div>
-            </div>
-
-            {/* ACTUAL STORE / VENUE PHOTOGRAPH (ZERO AI PHOTOS) */}
-            <div className="space-y-1.5">
-              {photoLoading && (
-                <div className="flex h-40 w-full items-center justify-center rounded border border-neutral-300 bg-neutral-200/70 font-receipt text-[11px] text-neutral-600 animate-pulse">
-                  Fetching actual Singapore location photo...
-                </div>
-              )}
-
-              {!photoLoading && photoResult && !photoFailed && (
-                <div className="overflow-hidden rounded border border-neutral-800/35 bg-neutral-900">
-                  <div className="relative h-44 w-full overflow-hidden bg-neutral-900">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={photoResult.imageUrl}
-                      alt={photoResult.caption}
-                      referrerPolicy="no-referrer"
-                      onError={() => setPhotoFailed(true)}
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-2 bg-neutral-900 px-2.5 py-1 text-[10px] font-receipt text-neutral-300">
-                    <span className="truncate">{photoResult.caption}</span>
-                    <a
-                      href={googleStoreImagesUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shrink-0 text-amber-300 underline hover:text-amber-200"
-                    >
-                      More Store Photos ↗
-                    </a>
-                  </div>
-                </div>
-              )}
-
-              {/* Direct Google Storefront & Food Photos Links */}
-              <div className="flex items-center justify-between gap-2">
-                <a
-                  id="google-store-listing-link"
-                  href={googleStoreListingUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-neutral-400 bg-white px-2.5 py-1.5 font-receipt text-[10px] font-bold text-neutral-900 hover:bg-neutral-100"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  Google Maps Store Listing
-                </a>
-                <a
-                  id="google-store-photos-link"
-                  href={googleStoreImagesUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded border border-neutral-400 bg-white px-2.5 py-1.5 font-receipt text-[10px] font-bold text-neutral-900 hover:bg-neutral-100"
-                >
-                  <ImageIcon className="h-3 w-3" />
-                  Google Store &amp; Dish Photos
-                </a>
-              </div>
-            </div>
-
-            {/* RECEIPT ITEMIZED DETAILS TABLE */}
-            <div className="border-y border-dashed border-neutral-400 py-2.5 font-receipt text-xs space-y-1.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-neutral-600">EST. PRICE / PAX</span>
-                <span className="font-bold text-neutral-950 text-sm">
-                  ~S${receipt.pricePax}.00 ({receipt.priceSymbol})
-                </span>
-              </div>
-
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-neutral-600">CUISINE</span>
-                <span className="text-right font-semibold text-neutral-900">
-                  {receipt.categories.join(" · ")}
-                </span>
-              </div>
-
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-neutral-600">RATING</span>
-                <span className="font-bold text-neutral-900">
-                  ★ {receipt.rating.toFixed(1)} / 5.0
-                  {receipt.userRatingCount
-                    ? ` (${receipt.userRatingCount.toLocaleString()})`
-                    : ""}
-                </span>
-              </div>
-
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-neutral-600">STATUS (SGT)</span>
-                <span
-                  className={`font-bold ${
-                    receipt.isOpenNow ? "text-[#0D7D3E]" : "text-[#B81D1A]"
-                  }`}
-                >
-                  ● {receipt.openStatusText}
-                </span>
-              </div>
-
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-neutral-600 shrink-0">HOURS</span>
-                <div className="text-right">
-                  <span className="font-medium text-neutral-900">
-                    {receipt.todayHours}
-                  </span>
-                  {receipt.hoursSchedule.includes("|") && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllHours((s) => !s)}
-                      className="ml-1.5 underline text-[10px] text-neutral-600 hover:text-neutral-900 cursor-pointer"
-                    >
-                      {showAllHours ? "hide week" : "full week"}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {showAllHours && receipt.hoursSchedule.includes("|") && (
-                <div className="rounded bg-neutral-200/60 p-2 text-[10px] text-neutral-800 space-y-0.5">
-                  {receipt.hoursSchedule.split("|").map((line) => (
-                    <div key={line.trim()}>{line.trim()}</div>
-                  ))}
-                </div>
-              )}
 
               {(receipt.phone || receipt.website) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-3 pt-1 font-receipt text-[11px]">
                   {receipt.phone && (
                     <a
                       href={`tel:${receipt.phone}`}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-900 underline"
+                      className="inline-flex items-center gap-1 font-semibold text-neutral-900 underline"
                     >
                       <Phone className="h-3 w-3" />
                       {receipt.phone}
@@ -445,37 +477,259 @@ export function RevealModal({
                       href={receipt.website}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-900 underline truncate max-w-[200px]"
+                      className="inline-flex items-center gap-1 font-semibold text-neutral-900 underline"
                     >
-                      <Globe className="h-3 w-3 shrink-0" />
-                      Official Website
+                      <Globe className="h-3 w-3" />
+                      Website / Menu
                     </a>
                   )}
                 </div>
               )}
-
-              <div className="flex flex-wrap gap-1 pt-1">
-                {dietaryFlags.map((flag) => (
-                  <span
-                    key={flag}
-                    className="rounded-xs border border-neutral-400 px-1.5 py-0.5 text-[9px] font-bold text-neutral-800 bg-white/60"
-                  >
-                    {flag}
-                  </span>
-                ))}
-                {cycleReset && (
-                  <span className="rounded-xs border border-neutral-400 px-1.5 py-0.5 text-[9px] font-bold text-neutral-600">
-                    NEW CYCLE
-                  </span>
-                )}
-              </div>
             </div>
 
-            {/* MULTI-MODAL SINGAPORE TRAVEL BREAKDOWN (WALK · BUS/MRT · TAXI/GRAB) */}
+            {/* 4. GOOGLE DIRECTORY BUSINESS HOURS (7-DAY MONDAY–SUNDAY SCHEDULE) */}
+            <div className="rounded-lg border border-neutral-300 bg-white/75 p-2.5 font-receipt text-xs">
+              <button
+                id="toggle-business-hours-btn"
+                type="button"
+                onClick={() => setHoursExpanded((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-neutral-700" />
+                  <span
+                    className={`font-bold ${
+                      receipt.isOpenNow ? "text-[#0D7D3E]" : "text-[#B81D1A]"
+                    }`}
+                  >
+                    {receipt.openStatusText}
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-neutral-600 shrink-0">
+                  7-Day Hours
+                  {hoursExpanded ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </span>
+              </button>
+
+              {hoursExpanded && (
+                <div className="mt-2 border-t border-dashed border-neutral-300 pt-2 space-y-1 text-[11px]">
+                  {receipt.sevenDayHours.map((dh) => (
+                    <div
+                      key={dh.short}
+                      className={`flex items-center justify-between ${
+                        dh.isToday
+                          ? "font-bold text-neutral-950 bg-amber-100/70 px-1.5 py-0.5 rounded"
+                          : "text-neutral-700 px-1.5"
+                      }`}
+                    >
+                      <span>
+                        {dh.day}
+                        {dh.isToday ? " (Today)" : ""}
+                      </span>
+                      <span>{dh.hours}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 5. GOOGLE DIRECTORY "POPULAR TIMES" & LIVE CROWDEDNESS HISTOGRAM */}
+            <div className="rounded-lg border border-neutral-300 bg-white/75 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-receipt text-[11px] font-bold text-neutral-900">
+                  <Users className="h-3.5 w-3.5 text-neutral-700" />
+                  POPULAR TIMES (CROWDEDNESS)
+                </span>
+
+                {/* Day Selector Pills */}
+                <div className="flex gap-0.5">
+                  {DAY_TABS.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setCrowdDay(d)}
+                      className={`rounded px-1.5 py-0.5 font-receipt text-[9px] font-bold transition cursor-pointer ${
+                        crowdDay === d
+                          ? "bg-neutral-900 text-[#FAF8F2]"
+                          : "text-neutral-600 hover:bg-neutral-200"
+                      }`}
+                    >
+                      {d.slice(0, 2)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Live Busy Status Callout */}
+              <div className="flex items-center justify-between text-[11px] font-receipt">
+                <span className="inline-flex items-center gap-1.5 font-bold text-neutral-900">
+                  {isViewingTodayCrowd && receipt.isOpenNow && (
+                    <span className="inline-block h-2 w-2 rounded-full bg-rose-600 animate-pulse" />
+                  )}
+                  {isViewingTodayCrowd
+                    ? popularTimes.liveSummary
+                    : `${crowdDay} typical crowd pattern`}
+                </span>
+              </div>
+
+              {/* 18-Hour Crowdedness Bar Chart (6 AM – 11 PM) */}
+              <div className="pt-1">
+                <div
+                  aria-label="Hourly crowdedness bar chart from 6am to 11pm"
+                  className="grid items-end gap-[3px] h-14 px-0.5 border-b border-neutral-300"
+                  style={{ gridTemplateColumns: "repeat(18, minmax(0, 1fr))" }}
+                >
+                  {activeBars.map((pct, idx) => {
+                    const hour24 = 6 + idx;
+                    const isCurrentHour =
+                      isViewingTodayCrowd &&
+                      hour24 === popularTimes.currentHourSgt;
+                    const heightPct = pct === 0 ? 4 : Math.max(12, pct);
+                    return (
+                      <div
+                        key={hour24}
+                        title={`${
+                          hour24 === 12
+                            ? "12p"
+                            : hour24 > 12
+                            ? `${hour24 - 12}p`
+                            : `${hour24}a`
+                        }: ${pct}% busy`}
+                        className="flex h-full items-end justify-center"
+                      >
+                        <div
+                          style={{ height: `${heightPct}%` }}
+                          className={`w-full rounded-t-[2px] transition-all ${
+                            pct === 0
+                              ? "bg-neutral-300/50"
+                              : isCurrentHour
+                              ? "bg-[#D92B27]"
+                              : "bg-[#4A80C8]/80"
+                          }`}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="mt-1 flex justify-between font-receipt text-[9px] text-neutral-500">
+                  <span>6a</span>
+                  <span>9a</span>
+                  <span>12p</span>
+                  <span>3p</span>
+                  <span>6p</span>
+                  <span>9p</span>
+                  <span>11p</span>
+                </div>
+              </div>
+
+              <p className="font-receipt text-[10px] text-neutral-600">
+                {popularTimes.waitAndSpendNote}
+              </p>
+            </div>
+
+            {/* 6. GOOGLE-STYLE REVIEWS SUMMARY, ASPECT SCORES & REAL DINER REVIEWS */}
+            <div className="rounded-lg border border-neutral-300 bg-white/75 p-2.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 font-receipt text-[11px] font-bold text-neutral-900">
+                  <BarChart3 className="h-3.5 w-3.5 text-neutral-700" />
+                  DINER RATINGS &amp; REVIEWS
+                </span>
+                <a
+                  href={googleStoreDirectoryUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-receipt text-[10px] font-bold text-neutral-800 underline hover:text-black"
+                >
+                  Google Directory ↗
+                </a>
+              </div>
+
+              {/* 5-Aspect Breakdown Pills */}
+              <div className="grid grid-cols-5 gap-1 font-receipt text-center">
+                {(
+                  [
+                    ["Food", receipt.aspects.food],
+                    ["Value", receipt.aspects.value],
+                    ["Portion", receipt.aspects.portion],
+                    ["Service", receipt.aspects.service],
+                    ["Vibe", receipt.aspects.ambience],
+                  ] as const
+                ).map(([label, score]) => (
+                  <div
+                    key={label}
+                    className="rounded border border-neutral-300/80 bg-[#FAF8F2] py-1 px-0.5"
+                  >
+                    <div className="text-[11px] font-bold text-neutral-950">
+                      {score.toFixed(1)}
+                    </div>
+                    <div className="text-[9px] text-neutral-600">{label}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Real Singapore Customer Reviews */}
+              {receipt.reviews && receipt.reviews.length > 0 ? (
+                <div className="space-y-2 pt-0.5">
+                  {receipt.reviews.map((rev, idx) => (
+                    <div
+                      key={`${rev.au}-${idx}`}
+                      className="rounded border border-neutral-300/70 bg-[#FAF8F2] p-2 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 font-receipt text-[10px]">
+                        <span className="font-bold text-neutral-900 truncate">
+                          {rev.au}
+                        </span>
+                        <span className="shrink-0 text-amber-600 font-bold">
+                          ★ {rev.st.toFixed(1)}{" "}
+                          <span className="font-normal text-neutral-500">
+                            · {rev.dt}
+                          </span>
+                        </span>
+                      </div>
+                      {rev.ti && (
+                        <div className="font-display text-xs font-bold text-neutral-900">
+                          {rev.ti}
+                        </div>
+                      )}
+                      <p className="text-[11px] text-neutral-700 leading-relaxed">
+                        {rev.tx}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 rounded bg-[#FAF8F2] p-2 text-[11px] text-neutral-700">
+                  <MessageSquareQuote className="h-4 w-4 shrink-0 text-neutral-500" />
+                  <span>
+                    Rated ★ {receipt.rating.toFixed(1)} across{" "}
+                    {receipt.reviewCount} Singapore diner ratings. Tap{" "}
+                    <a
+                      href={googleStoreDirectoryUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-bold underline"
+                    >
+                      Google Directory
+                    </a>{" "}
+                    for latest customer reviews.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* 7. MULTI-MODAL SINGAPORE ROUTE OPTIONS (WALK · BUS/MRT · CAR/TAXI) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between font-receipt text-[10px] font-bold text-neutral-600">
-                <span>HOW TO GET THERE (TAP FOR DIRECTIONS)</span>
-                <span>{formatMeters(travel.straightMeters)} STRAIGHT</span>
+                <span>GETTING THERE FROM S{userLocation.postal}</span>
+                <span>
+                  {typeof totalMatchingInRadius === "number"
+                    ? `1 OF ${totalMatchingInRadius} IN RING`
+                    : formatMeters(travel.straightMeters)}
+                </span>
               </div>
 
               <div className="grid grid-cols-3 gap-1.5 font-receipt">
@@ -535,38 +789,19 @@ export function RevealModal({
                     {travel.taxiMinutes} min
                   </span>
                   <span className="text-[9px] opacity-80">
-                    Cab · {travel.taxiFareRange}
+                    Car · {travel.taxiFareRange}
                   </span>
                 </a>
               </div>
             </div>
 
-            {/* EMBEDDED GOOGLE MAP PINNING THE EXACT STORE & ADDRESS */}
-            <div className="overflow-hidden rounded border border-neutral-400 bg-neutral-200">
-              <div className="flex items-center justify-between border-b border-neutral-300 bg-neutral-100 px-2.5 py-1 font-receipt text-[10px] text-neutral-700">
-                <span className="font-bold">EXACT BUILDING MAP</span>
-                <span>
-                  {receipt.lat.toFixed(5)}, {receipt.lng.toFixed(5)}
-                </span>
-              </div>
-              <iframe
-                title={`Google Map of ${receipt.name}`}
-                src={embedMapUrl}
-                loading="lazy"
-                referrerPolicy="no-referrer-when-downgrade"
-                className="h-36 sm:h-40 w-full border-0"
-                allowFullScreen
-              />
-            </div>
-
-            {/* RECEIPT BARCODE & TEAR-OFF ACTION BUTTONS */}
-            <div className="pt-1 space-y-2.5 border-t border-dashed border-neutral-400">
-              {/* Crisp Thermal SVG Barcode */}
-              <div className="flex flex-col items-center pt-1">
+            {/* 8. THERMAL BARCODE & PRIMARY ACTIONS */}
+            <div className="pt-1 space-y-2 border-t border-dashed border-neutral-400">
+              <div className="flex flex-col items-center pt-0.5">
                 <svg
                   aria-hidden="true"
-                  viewBox="0 0 220 26"
-                  className="h-6 w-48 fill-neutral-900 opacity-85"
+                  viewBox="0 0 220 22"
+                  className="h-5 w-44 fill-neutral-900 opacity-85"
                 >
                   {[
                     2, 6, 12, 15, 22, 28, 31, 38, 44, 48, 53, 60, 66, 70, 77,
@@ -578,12 +813,13 @@ export function RevealModal({
                       x={x}
                       y={0}
                       width={idx % 3 === 0 ? 3 : idx % 2 === 0 ? 2 : 1.2}
-                      height={26}
+                      height={22}
                     />
                   ))}
                 </svg>
-                <span className="mt-0.5 font-receipt text-[9px] tracking-[0.25em] text-neutral-500">
+                <span className="mt-0.5 font-receipt text-[9px] tracking-[0.22em] text-neutral-500">
                   {receipt.postal ? `SG-${receipt.postal}` : receipt.id.toUpperCase()}
+                  {cycleReset ? " · NEW CYCLE" : ""}
                 </span>
               </div>
 
@@ -595,7 +831,7 @@ export function RevealModal({
                 onClick={() => soundEngine.playUiTap()}
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#129E50] px-4 py-3 font-display text-sm sm:text-base font-bold text-white shadow-md hover:bg-[#0F8A45] transition"
               >
-                Open Directions in Google Maps
+                Route in Google Maps
                 <ExternalLink className="h-4 w-4" />
               </a>
 
@@ -609,7 +845,7 @@ export function RevealModal({
                   {copiedShare ? (
                     <>
                       <Check className="h-4 w-4 text-emerald-700" />
-                      Receipt Copied
+                      Copied
                     </>
                   ) : (
                     <>
@@ -629,13 +865,13 @@ export function RevealModal({
                   className="flex items-center justify-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-2.5 font-display text-xs sm:text-sm font-bold text-[#FAF8F2] hover:bg-neutral-800 cursor-pointer transition"
                 >
                   <RotateCcw className="h-4 w-4" />
-                  Roll Next Capsule
+                  Pull Another
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Bottom Serrated Paper Edge */}
+          {/* Serrated Paper Bottom */}
           <div className="receipt-zigzag-bottom shrink-0" />
         </motion.div>
       </motion.div>

@@ -3,13 +3,12 @@
 import type { RolledEateryReceipt } from "./types";
 
 export interface RealStorePhotoResult {
-  imageUrl: string;
+  imageUrls: string[];
   caption: string;
-  attributionUrl: string;
-  matchType: "google_places" | "store_match" | "venue_match" | "street_nearby";
+  matchType: "google_places" | "verified_store" | "verified_venue";
 }
 
-const PHOTO_CACHE_PREFIX = "igatchaeats_realphoto_v2_";
+const PHOTO_CACHE_PREFIX = "igatchaeats_verified_photo_v3_";
 
 const EXCLUDED_TITLE_TOKENS = [
   ".svg",
@@ -26,14 +25,51 @@ const EXCLUDED_TITLE_TOKENS = [
   "symbol",
   "chart",
   "graph",
-  "bus_stop_pole",
-  "mrt_map",
-  "route_diagram",
+  "bus",
+  "mrt_train",
+  "train",
+  "station_exit",
+  "vesak",
+  "parade",
+  "construction",
   "locator",
   "silhouette",
-  "stamp",
-  "signature",
 ];
+
+const GENERIC_WORDS = new Set([
+  "singapore",
+  "restaurant",
+  "restaurants",
+  "cafe",
+  "coffee",
+  "bakery",
+  "kitchen",
+  "food",
+  "centre",
+  "center",
+  "market",
+  "hawker",
+  "mall",
+  "plaza",
+  "point",
+  "square",
+  "hub",
+  "city",
+  "street",
+  "road",
+  "avenue",
+  "lane",
+  "blk",
+  "block",
+  "the",
+  "and",
+  "house",
+  "shop",
+  "stall",
+  "express",
+  "pte",
+  "ltd",
+]);
 
 interface WikimediaPage {
   pageid?: number;
@@ -42,67 +78,71 @@ interface WikimediaPage {
   imageinfo?: Array<{
     thumburl?: string;
     url?: string;
-    descriptionurl?: string;
     width?: number;
     height?: number;
   }>;
 }
 
-function extractBestPhotoFromPages(
-  pagesMap?: Record<string, WikimediaPage>
-): { imageUrl: string; title: string; pageUrl: string } | null {
-  if (!pagesMap) return null;
+function getDistinctiveTokens(phrase: string): string[] {
+  return phrase
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w));
+}
+
+/**
+ * Strictly accepts ONLY Wikimedia photos whose filename/title explicitly matches
+ * the distinctive tokens of the store or its exact parent venue (mall / hawker centre).
+ * Never runs loose street geosearches, ensuring zero unrelated street photos!
+ */
+function pickStrictlyVerifiedPhotos(
+  pagesMap: Record<string, WikimediaPage> | undefined,
+  requiredTokens: string[]
+): string[] {
+  if (!pagesMap || requiredTokens.length === 0) return [];
   const pages = Object.values(pagesMap).sort(
     (a, b) => (a.index ?? 999) - (b.index ?? 999)
   );
 
+  const urls: string[] = [];
   for (const p of pages) {
     const rawTitle = p.title || "";
-    const lower = rawTitle.toLowerCase();
-    if (EXCLUDED_TITLE_TOKENS.some((bad) => lower.includes(bad))) {
+    const lowerTitle = rawTitle.toLowerCase().replace(/[_-]+/g, " ");
+    if (EXCLUDED_TITLE_TOKENS.some((bad) => lowerTitle.includes(bad))) {
       continue;
     }
+
+    // Require at least the primary distinctive token (or 2 tokens if 3+ tokens exist) to appear in the actual image title!
+    const matchedCount = requiredTokens.filter((tok) =>
+      lowerTitle.includes(tok)
+    ).length;
+    const minRequired = requiredTokens.length >= 2 ? 2 : 1;
+    if (matchedCount < minRequired && !lowerTitle.includes(requiredTokens[0])) {
+      continue;
+    }
+
     const info = p.imageinfo?.[0];
     if (!info) continue;
-    if ((info.width ?? 800) < 280 || (info.height ?? 600) < 180) {
-      continue;
+    if ((info.width ?? 800) < 320 || (info.height ?? 600) < 200) continue;
+
+    const url = info.thumburl || info.url;
+    if (url && !urls.includes(url)) {
+      urls.push(url);
+      if (urls.length >= 3) break;
     }
-    const imageUrl = info.thumburl || info.url;
-    if (!imageUrl) continue;
-
-    const cleanTitle = rawTitle
-      .replace(/^File:/i, "")
-      .replace(/\.[a-z0-9]{3,4}$/i, "")
-      .replace(/[_-]+/g, " ")
-      .trim();
-
-    return {
-      imageUrl,
-      title: cleanTitle,
-      pageUrl:
-        info.descriptionurl ||
-        `https://commons.wikimedia.org/wiki/${encodeURIComponent(rawTitle)}`,
-    };
   }
-
-  return null;
+  return urls;
 }
 
-/**
- * Fetches an authentic, non-AI real-world photograph of the Singapore store,
- * its hawker centre / shopping mall building, or immediate street corner.
- */
 export async function resolveRealStorePhoto(
   receipt: RolledEateryReceipt
 ): Promise<RealStorePhotoResult | null> {
-  // 1. Official Google Maps Places API server-proxied store photo if available
-  if (receipt.serverPhotoUrl) {
+  // 1. Official Google Business Directory photos from Places API proxy when configured
+  if (receipt.serverPhotoUrls && receipt.serverPhotoUrls.length > 0) {
     return {
-      imageUrl: receipt.serverPhotoUrl,
-      caption: `${receipt.cleanStoreName} · Google Maps Photo`,
-      attributionUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-        `${receipt.name} ${receipt.address}`
-      )}`,
+      imageUrls: receipt.serverPhotoUrls,
+      caption: `${receipt.cleanStoreName} · Google Directory Photo`,
       matchType: "google_places",
     };
   }
@@ -111,45 +151,29 @@ export async function resolveRealStorePhoto(
   if (typeof window !== "undefined") {
     try {
       const cached = window.sessionStorage.getItem(cacheKey);
-      if (cached) {
-        return JSON.parse(cached) as RealStorePhotoResult;
-      }
+      if (cached === "NONE") return null;
+      if (cached) return JSON.parse(cached) as RealStorePhotoResult;
     } catch {
       // ignore storage restriction
     }
   }
 
   try {
-    // Step A: Search exact store name or parent hawker centre / mall in Singapore
-    const storeQuery = `"${receipt.cleanStoreName}" Singapore`;
-    const venueQuery =
-      receipt.venue &&
-      receipt.venue.toLowerCase() !== receipt.cleanStoreName.toLowerCase()
-        ? `"${receipt.venue}" Singapore`
-        : "";
-
-    const searchQueries: Array<{
-      q: string;
-      type: "store_match" | "venue_match";
-    }> = [{ q: storeQuery, type: "store_match" }];
-    if (venueQuery) {
-      searchQueries.push({ q: venueQuery, type: "venue_match" });
-    }
-
-    for (const item of searchQueries) {
+    // 2. Strict Title-Verified Store Match
+    const storeTokens = getDistinctiveTokens(receipt.cleanStoreName);
+    if (storeTokens.length > 0) {
       const params = new URLSearchParams({
         action: "query",
         generator: "search",
-        gsrsearch: `filetype:bitmap ${item.q}`,
+        gsrsearch: `filetype:bitmap intitle:"${storeTokens[0]}" "${receipt.cleanStoreName}" Singapore`,
         gsrnamespace: "6",
-        gsrlimit: "5",
+        gsrlimit: "6",
         prop: "imageinfo",
         iiprop: "url|size",
-        iiurlwidth: "760",
+        iiurlwidth: "800",
         format: "json",
         origin: "*",
       });
-
       const res = await fetch(
         `https://commons.wikimedia.org/w/api.php?${params.toString()}`
       );
@@ -157,70 +181,70 @@ export async function resolveRealStorePhoto(
         const data = (await res.json()) as {
           query?: { pages?: Record<string, WikimediaPage> };
         };
-        const hit = extractBestPhotoFromPages(data.query?.pages);
-        if (hit) {
-          const result: RealStorePhotoResult = {
-            imageUrl: hit.imageUrl,
-            caption:
-              item.type === "store_match"
-                ? `${receipt.cleanStoreName} (Actual Photo)`
-                : `${receipt.venue} (Actual Venue Photo)`,
-            attributionUrl: hit.pageUrl,
-            matchType: item.type,
+        const hits = pickStrictlyVerifiedPhotos(data.query?.pages, storeTokens);
+        if (hits.length > 0) {
+          const out: RealStorePhotoResult = {
+            imageUrls: hits,
+            caption: `${receipt.cleanStoreName} · Verified Photo`,
+            matchType: "verified_store",
           };
-          saveCache(cacheKey, result);
-          return result;
+          saveCache(cacheKey, JSON.stringify(out));
+          return out;
         }
       }
     }
 
-    // Step B: Exact GPS Coordinate Geosearch around the store's Singapore building
-    for (const radius of ["450", "1100"]) {
-      const geoParams = new URLSearchParams({
-        action: "query",
-        generator: "geosearch",
-        ggscoord: `${receipt.lat}|${receipt.lng}`,
-        ggsradius: radius,
-        ggsnamespace: "6",
-        ggslimit: "6",
-        prop: "imageinfo",
-        iiprop: "url|size",
-        iiurlwidth: "760",
-        format: "json",
-        origin: "*",
-      });
-
-      const geoRes = await fetch(
-        `https://commons.wikimedia.org/w/api.php?${geoParams.toString()}`
-      );
-      if (geoRes.ok) {
-        const geoData = (await geoRes.json()) as {
-          query?: { pages?: Record<string, WikimediaPage> };
-        };
-        const hit = extractBestPhotoFromPages(geoData.query?.pages);
-        if (hit) {
-          const result: RealStorePhotoResult = {
-            imageUrl: hit.imageUrl,
-            caption: `${hit.title} (${receipt.area})`,
-            attributionUrl: hit.pageUrl,
-            matchType: "street_nearby",
+    // 3. Strict Title-Verified Exact Parent Venue (Hawker Centre / Shopping Mall) Match
+    if (receipt.venue) {
+      const venueTokens = getDistinctiveTokens(receipt.venue);
+      if (venueTokens.length > 0) {
+        const params = new URLSearchParams({
+          action: "query",
+          generator: "search",
+          gsrsearch: `filetype:bitmap "${receipt.venue}" Singapore`,
+          gsrnamespace: "6",
+          gsrlimit: "6",
+          prop: "imageinfo",
+          iiprop: "url|size",
+          iiurlwidth: "800",
+          format: "json",
+          origin: "*",
+        });
+        const res = await fetch(
+          `https://commons.wikimedia.org/w/api.php?${params.toString()}`
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            query?: { pages?: Record<string, WikimediaPage> };
           };
-          saveCache(cacheKey, result);
-          return result;
+          const hits = pickStrictlyVerifiedPhotos(
+            data.query?.pages,
+            venueTokens
+          );
+          if (hits.length > 0) {
+            const out: RealStorePhotoResult = {
+              imageUrls: hits,
+              caption: `${receipt.venue} · Verified Venue Photo`,
+              matchType: "verified_venue",
+            };
+            saveCache(cacheKey, JSON.stringify(out));
+            return out;
+          }
         }
       }
     }
   } catch {
-    // Network restricted — caller cleanly shows live Google Maps Store Pin view
+    // Cleanly fall back to live Google Street View 360° Storefront
   }
 
+  saveCache(cacheKey, "NONE");
   return null;
 }
 
-function saveCache(key: string, val: RealStorePhotoResult) {
+function saveCache(key: string, raw: string) {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.setItem(key, JSON.stringify(val));
+    window.sessionStorage.setItem(key, raw);
   } catch {
     // ignore quota error
   }

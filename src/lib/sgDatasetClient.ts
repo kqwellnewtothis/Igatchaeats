@@ -5,9 +5,10 @@ import {
 } from "./singapore";
 import type {
   CompactEateryRecord,
+  DinerReview,
   GachaFilters,
   GachaRollResponse,
-  StationRecord,
+  UserLocation,
 } from "./types";
 
 const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "true";
@@ -15,13 +16,12 @@ const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "true";
 let cachedEateries: CompactEateryRecord[] | null = null;
 let eateriesPromise: Promise<CompactEateryRecord[]> | null = null;
 
-let cachedStations: StationRecord[] | null = null;
-let stationsPromise: Promise<StationRecord[]> | null = null;
-
 const postalSectorCache = new Map<
   string,
   Record<string, [number, number, string, string]>
 >();
+
+const reviewSectorCache = new Map<string, Record<string, DinerReview[]>>();
 
 export async function loadSingaporeEateries(): Promise<CompactEateryRecord[]> {
   if (cachedEateries) return cachedEateries;
@@ -43,108 +43,53 @@ export async function loadSingaporeEateries(): Promise<CompactEateryRecord[]> {
   return eateriesPromise;
 }
 
-export async function loadSingaporeStations(): Promise<StationRecord[]> {
-  if (cachedStations) return cachedStations;
-  if (!stationsPromise) {
-    stationsPromise = fetch(withBasePath("/data/sg-stations.json"))
-      .then((res) => {
-        if (!res.ok) throw new Error("Failed to load SG stations");
-        return res.json() as Promise<StationRecord[]>;
-      })
-      .then((data) => {
-        cachedStations = data;
-        return data;
-      })
-      .catch((err) => {
-        stationsPromise = null;
-        throw err;
-      });
+export async function lookupExactPostalCode(
+  rawInput: string
+): Promise<UserLocation> {
+  const digits = rawInput.replace(/\D/g, "");
+  if (digits.length !== 6) {
+    throw new Error("Please enter a valid 6-digit Singapore postal code (e.g. 462208, 556083, 069184).");
   }
-  return stationsPromise;
-}
 
-export async function lookupPostalShard(
-  postal6: string
-): Promise<{
-  lat: number;
-  lng: number;
-  street: string;
-  building: string;
-} | null> {
-  const sector = postal6.slice(0, 2);
+  const sector = digits.slice(0, 2);
   let shard = postalSectorCache.get(sector);
   if (!shard) {
     const res = await fetch(withBasePath(`/data/postal/${sector}.json`));
-    if (!res.ok) return null;
-    shard = (await res.json()) as Record<
-      string,
-      [number, number, string, string]
-    >;
-    postalSectorCache.set(sector, shard);
-  }
-  const hit = shard[postal6];
-  if (!hit) return null;
-  return {
-    lat: hit[0],
-    lng: hit[1],
-    street: hit[2],
-    building: hit[3],
-  };
-}
-
-/**
- * Resolves any 6-digit Singapore postal code (to exact OneMap building lat/lng),
- * MRT/LRT station, mall, hawker centre, street, or neighborhood name.
- */
-export async function resolveExactSingaporeLocation(rawQuery: string): Promise<{
-  lat: number;
-  lng: number;
-  label: string;
-  sublabel: string;
-  postal?: string;
-}> {
-  const query = rawQuery.trim();
-  if (!query) {
-    throw new Error("Enter a 6-digit Singapore postal code, MRT station, or building.");
-  }
-
-  // 1. Exact 6-digit Singapore postal code lookup against 121,360 OneMap buildings
-  const postalMatch = query.match(/\b(\d{6})\b/);
-  if (postalMatch) {
-    const postal6 = postalMatch[1];
-    const hit = await lookupPostalShard(postal6);
-    if (hit && isWithinSingapore(hit.lat, hit.lng)) {
-      return {
-        lat: hit.lat,
-        lng: hit.lng,
-        label: hit.building
-          ? `${hit.building} (S${postal6})`
-          : `${hit.street || "Singapore"} (S${postal6})`,
-        sublabel: [hit.street, `Singapore ${postal6}`]
-          .filter(Boolean)
-          .join(", "),
-        postal: postal6,
-      };
+    if (res.ok) {
+      shard = (await res.json()) as Record<
+        string,
+        [number, number, string, string]
+      >;
+      postalSectorCache.set(sector, shard);
     }
   }
 
-  // 2. If running on Next.js server with GOOGLE_MAPS_API_KEY, query Google Geocoding API
+  const hit = shard?.[digits];
+  if (hit && isWithinSingapore(hit[0], hit[1])) {
+    const [lat, lng, street, building] = hit;
+    return {
+      lat,
+      lng,
+      postal: digits,
+      label: building ? `${building}` : street || `Singapore ${digits}`,
+      sublabel: [street, `Singapore ${digits}`].filter(Boolean).join(", "),
+    };
+  }
+
+  // Fallback to server Google Geocoding if a brand-new BTO postal code wasn't in the OneMap shard yet
   if (!IS_STATIC_EXPORT) {
     try {
-      const res = await fetch(
-        `/api/geocode?query=${encodeURIComponent(query)}`
-      );
+      const res = await fetch(`/api/geocode?query=${encodeURIComponent(digits)}`);
       if (
         res.ok &&
         (res.headers.get("content-type") || "").includes("application/json")
       ) {
         const data = (await res.json()) as {
+          matched?: boolean;
           lat?: number;
           lng?: number;
           label?: string;
           sublabel?: string;
-          postal?: string;
-          matched?: boolean;
         };
         if (
           data.matched &&
@@ -154,72 +99,43 @@ export async function resolveExactSingaporeLocation(rawQuery: string): Promise<{
           return {
             lat: data.lat,
             lng: data.lng,
-            label: data.label || query,
-            sublabel: data.sublabel || "Singapore",
-            postal: data.postal,
+            postal: digits,
+            label: data.label || `Singapore ${digits}`,
+            sublabel: data.sublabel || `Singapore ${digits}`,
           };
         }
       }
     } catch {
-      // Proceed to local OneMap stations & 16,720-venue index
+      // ignore
     }
   }
 
-  const lower = query.toLowerCase();
-
-  // 3. Match against all 158 official Singapore MRT & LRT stations
-  const stations = await loadSingaporeStations();
-  const exactStation =
-    stations.find(
-      (s) =>
-        s.shortName.toLowerCase() === lower ||
-        s.name.toLowerCase() === lower
-    ) ||
-    stations.find((s) => s.name.toLowerCase().includes(lower));
-
-  if (exactStation) {
-    return {
-      lat: exactStation.lat,
-      lng: exactStation.lng,
-      label: exactStation.name,
-      sublabel: [
-        exactStation.road,
-        exactStation.postal ? `S${exactStation.postal}` : "",
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      postal: exactStation.postal || undefined,
-    };
-  }
-
-  // 4. Match against venues, malls, hawker centres, streets & areas across 16,720 SG eateries
-  const eateries = await loadSingaporeEateries();
-  const venueHit =
-    eateries.find((e) => e.v && e.v.toLowerCase() === lower) ||
-    eateries.find((e) => e.ar && e.ar.toLowerCase() === lower) ||
-    eateries.find((e) => e.v && e.v.toLowerCase().includes(lower)) ||
-    eateries.find((e) => e.a && e.a.toLowerCase().includes(lower)) ||
-    eateries.find((e) => e.n.toLowerCase().includes(lower));
-
-  if (venueHit) {
-    return {
-      lat: venueHit.la,
-      lng: venueHit.ln,
-      label: venueHit.v || venueHit.ar || query,
-      sublabel: venueHit.a,
-      postal: venueHit.p || undefined,
-    };
-  }
-
   throw new Error(
-    `Couldn't find "${query}" in Singapore. Enter an exact 6-digit SG postal code (e.g. 556083, 462208, 069184), MRT station, or mall/hawker name.`
+    `Postal code ${digits} was not found in Singapore's OneMap building directory. Double-check the 6 digits!`
   );
 }
 
-/**
- * Rolls an eatery: uses server Google Places API enrichment if configured in .env.local,
- * otherwise rolls directly from the verified 16,720-store Singapore dataset.
- */
+/** Loads real customer reviews for an eatery from its postal-sector review shard */
+export async function loadReviewsForEatery(
+  eateryId: string,
+  postal: string
+): Promise<DinerReview[]> {
+  const sector = postal && postal.length === 6 ? postal.slice(0, 2) : "00";
+  let shard = reviewSectorCache.get(sector);
+  if (!shard) {
+    try {
+      const res = await fetch(withBasePath(`/data/reviews/${sector}.json`));
+      if (res.ok) {
+        shard = (await res.json()) as Record<string, DinerReview[]>;
+        reviewSectorCache.set(sector, shard);
+      }
+    } catch {
+      return [];
+    }
+  }
+  return shard?.[eateryId] || [];
+}
+
 export async function executeGachaRoll(params: {
   lat: number;
   lng: number;
@@ -238,16 +154,13 @@ export async function executeGachaRoll(params: {
       if (ct.includes("application/json")) {
         const data = (await res.json()) as GachaRollResponse & {
           error?: string;
-          useClientDataset?: boolean;
         };
-        if (!data.useClientDataset) {
-          if (!res.ok) {
-            throw new Error(
-              data.error || "No matching eateries within your chosen distance."
-            );
-          }
-          return data;
+        if (!res.ok) {
+          throw new Error(
+            data.error || "No matching eateries within your chosen distance."
+          );
         }
+        return data;
       }
     } catch (err) {
       if (!(err instanceof TypeError) && !(err instanceof SyntaxError)) {
@@ -257,8 +170,18 @@ export async function executeGachaRoll(params: {
   }
 
   const eateries = await loadSingaporeEateries();
-  return rollFromDataset({
+  const rolled = rollFromDataset({
     eateries,
     ...params,
   });
+
+  // Attach real Singapore customer reviews from the postal sector shard
+  const reviews = await loadReviewsForEatery(
+    rolled.receipt.id,
+    rolled.receipt.postal
+  );
+  if (reviews.length > 0) {
+    rolled.receipt.reviews = reviews;
+  }
+  return rolled;
 }

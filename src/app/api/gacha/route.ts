@@ -2,17 +2,21 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import {
+  buildSevenDayBusinessHours,
   computeSingaporeTravelEstimates,
+  getSingaporeNowInfo,
   isWithinSingapore,
   rollFromDataset,
 } from "@/lib/singapore";
 import type {
   CompactEateryRecord,
+  DinerReview,
   GachaFilters,
   GachaRollResponse,
 } from "@/lib/types";
 
 let serverEateriesCache: CompactEateryRecord[] | null = null;
+const serverReviewShardCache = new Map<string, Record<string, DinerReview[]>>();
 
 async function getServerEateries(): Promise<CompactEateryRecord[]> {
   if (serverEateriesCache) return serverEateriesCache;
@@ -25,6 +29,31 @@ async function getServerEateries(): Promise<CompactEateryRecord[]> {
   const raw = await fs.readFile(filePath, "utf-8");
   serverEateriesCache = JSON.parse(raw) as CompactEateryRecord[];
   return serverEateriesCache;
+}
+
+async function getServerReviewsForEatery(
+  eateryId: string,
+  postal: string
+): Promise<DinerReview[]> {
+  const sector = postal && postal.length === 6 ? postal.slice(0, 2) : "00";
+  let shard = serverReviewShardCache.get(sector);
+  if (!shard) {
+    try {
+      const shardPath = path.join(
+        process.cwd(),
+        "public",
+        "data",
+        "reviews",
+        `${sector}.json`
+      );
+      const raw = await fs.readFile(shardPath, "utf-8");
+      shard = JSON.parse(raw) as Record<string, DinerReview[]>;
+      serverReviewShardCache.set(sector, shard);
+    } catch {
+      return [];
+    }
+  }
+  return shard?.[eateryId] || [];
 }
 
 export async function POST(request: NextRequest) {
@@ -43,7 +72,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "Coordinates are outside Singapore. Select a Singapore MRT/LRT station or 6-digit Singapore postal code.",
+            "Coordinates are outside Singapore. Enter a valid 6-digit Singapore postal code.",
         },
         { status: 400 }
       );
@@ -103,7 +132,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Optional Live Google Places API (New) & Routes API enrichment when GOOGLE_MAPS_API_KEY is configured
+    // Attach real Singapore customer reviews from our 263k reviews shard
+    const bundledReviews = await getServerReviewsForEatery(
+      result.receipt.id,
+      result.receipt.postal
+    );
+    if (bundledReviews.length > 0) {
+      result.receipt.reviews = bundledReviews;
+    }
+
+    // Optional Live Google Business Directory enrichment when GOOGLE_MAPS_API_KEY is configured
     const apiKey = process.env.GOOGLE_MAPS_API_KEY?.trim();
     if (apiKey) {
       try {
@@ -114,8 +152,15 @@ export async function POST(request: NextRequest) {
             headers: {
               "Content-Type": "application/json",
               "X-Goog-Api-Key": apiKey,
-              "X-Goog-FieldMask":
-                "places.id,places.photos,places.rating,places.userRatingCount,places.currentOpeningHours",
+              "X-Goog-FieldMask": [
+                "places.id",
+                "places.photos",
+                "places.rating",
+                "places.userRatingCount",
+                "places.regularOpeningHours",
+                "places.currentOpeningHours",
+                "places.reviews",
+              ].join(","),
             },
             body: JSON.stringify({
               textQuery: `${result.receipt.cleanStoreName} ${result.receipt.address}`,
@@ -141,6 +186,13 @@ export async function POST(request: NextRequest) {
               rating?: number;
               userRatingCount?: number;
               photos?: Array<{ name?: string }>;
+              regularOpeningHours?: { weekdayDescriptions?: string[] };
+              reviews?: Array<{
+                rating?: number;
+                relativePublishTimeDescription?: string;
+                text?: { text?: string };
+                authorAttribution?: { displayName?: string };
+              }>;
             }>;
           };
           const gPlace = textData.places?.[0];
@@ -152,17 +204,49 @@ export async function POST(request: NextRequest) {
             result.receipt.rating = gPlace.rating;
           }
           if (typeof gPlace?.userRatingCount === "number") {
-            result.receipt.userRatingCount = gPlace.userRatingCount;
+            result.receipt.reviewCount = gPlace.userRatingCount;
           }
-          const photoName = gPlace?.photos?.[0]?.name;
-          if (photoName) {
-            result.receipt.serverPhotoUrl = `/api/photo?name=${encodeURIComponent(
-              photoName
-            )}`;
+          if (gPlace?.photos?.length) {
+            result.receipt.serverPhotoUrls = gPlace.photos
+              .slice(0, 4)
+              .map((p) => p.name)
+              .filter((n): n is string => Boolean(n))
+              .map((n) => `/api/photo?name=${encodeURIComponent(n)}`);
+          }
+          if (gPlace?.regularOpeningHours?.weekdayDescriptions?.length) {
+            const { dayShort } = getSingaporeNowInfo();
+            const joined = gPlace.regularOpeningHours.weekdayDescriptions
+              .map((line) => {
+                const idx = line.indexOf(":");
+                if (idx < 0) return "";
+                return `${line.slice(0, 3)}: ${line.slice(idx + 1).trim()}`;
+              })
+              .filter(Boolean)
+              .join(" | ");
+            if (joined) {
+              result.receipt.sevenDayHours = buildSevenDayBusinessHours(
+                joined,
+                dayShort
+              );
+            }
+          }
+          if (gPlace?.reviews?.length) {
+            const googleRevs: DinerReview[] = gPlace.reviews
+              .slice(0, 3)
+              .map((rv) => ({
+                au: rv.authorAttribution?.displayName || "Google Reviewer",
+                dt: rv.relativePublishTimeDescription || "Google Review",
+                st: rv.rating || 4.5,
+                ti: "Google Directory Review",
+                tx: (rv.text?.text || "").slice(0, 240),
+              }))
+              .filter((rv) => rv.tx.length > 5);
+            if (googleRevs.length > 0) {
+              result.receipt.reviews = googleRevs;
+            }
           }
         }
 
-        // Exact pedestrian walking route from Google Routes API
         const routeRes = await fetch(
           "https://routes.googleapis.com/directions/v2:computeRoutes",
           {
@@ -211,7 +295,7 @@ export async function POST(request: NextRequest) {
           }
         }
       } catch {
-        // Proceed cleanly with OneMap-verified dataset coordinates & Wikimedia real store photos
+        // Proceed cleanly with OneMap dataset & bundled real reviews
       }
     }
 
@@ -219,7 +303,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     console.error("Error in /api/gacha:", err);
     return NextResponse.json(
-      { error: "Machine jammed momentarily — give the knob another turn!" },
+      { error: "Machine jammed momentarily — tap the dial again!" },
       { status: 500 }
     );
   }
