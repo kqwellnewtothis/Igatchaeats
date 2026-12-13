@@ -7,6 +7,8 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { FilterBar } from "@/components/FilterBar";
 import { LocationModal } from "@/components/LocationModal";
@@ -38,6 +40,11 @@ import type {
 const RECENT_IDS_STORAGE_KEY = "igatchaeats_v3_recent_ids";
 const SAVED_POSTAL_STORAGE_KEY = "igatchaeats_v3_postal_loc";
 const MAX_RECENT_MEMORY = 45;
+const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "true";
+
+/** Idle data-source mode: unknown until /api/status resolves. In static export
+ *  there are no API routes, so we are always offline. */
+type LiveDataMode = "unknown" | "live" | "offline";
 
 export default function IgatchaeatsHomePage() {
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
@@ -45,6 +52,10 @@ export default function IgatchaeatsHomePage() {
   const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
   const [jarOpen, setJarOpen] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  // Local-only mode flag toggled from the void-deck chess table. The current
+  // filters/state have no 1-Capsule vs 2-Choice Face-Off field, so this is a
+  // clearly-scoped local flag (no backend); see FEAT-004 findings.
+  const [faceOffMode, setFaceOffMode] = useState<boolean>(false);
   const [eateriesDataset, setEateriesDataset] = useState<
     CompactEateryRecord[] | null
   >(null);
@@ -61,7 +72,9 @@ export default function IgatchaeatsHomePage() {
 
   const [stage, setStage] = useState<GachaAnimStage>("idle");
   const [droppedColor, setDroppedColor] = useState<CapsuleColor>("emerald");
+  const [resultReady, setResultReady] = useState<boolean>(false);
   const pendingResultRef = useRef<GachaRollResponse | null>(null);
+  const rollPromiseRef = useRef<Promise<GachaRollResponse> | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<GachaRollResponse | null>(
     null
   );
@@ -70,18 +83,31 @@ export default function IgatchaeatsHomePage() {
   );
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  // Idle live/offline diagnostic. Static export has no API routes, so it is
+  // always offline; otherwise /api/status reports demoMode (no key => offline).
+  const [liveDataMode, setLiveDataMode] = useState<LiveDataMode>(
+    IS_STATIC_EXPORT ? "offline" : "unknown"
+  );
 
   // Hydrate saved postal code, mute setting, session memory, and preload 16,720 eateries
   useEffect(() => {
-    setIsMuted(soundEngine.isMuted());
+    let cancelled = false;
 
+    // Read client-only state (WebAudio mute + localStorage) once on mount, then
+    // apply it in a microtask so the effect body never calls setState
+    // synchronously (react-hooks/set-state-in-effect). Keeping the reads in a
+    // post-mount effect (rather than a lazy initializer) preserves the original
+    // hydration timing and avoids SSR hydration mismatches.
+    const muted = soundEngine.isMuted();
+
+    let savedLocation: UserLocation | null = null;
+    let savedRecentIds: string[] | null = null;
     try {
       const savedLoc = window.localStorage.getItem(SAVED_POSTAL_STORAGE_KEY);
       if (savedLoc) {
         const parsedLoc = JSON.parse(savedLoc) as UserLocation;
         if (parsedLoc?.postal && parsedLoc?.lat && parsedLoc?.lng) {
-          setUserLocation(parsedLoc);
-          setPostalModalOpen(false);
+          savedLocation = parsedLoc;
         }
       }
 
@@ -89,16 +115,54 @@ export default function IgatchaeatsHomePage() {
       if (savedIds) {
         const parsed = JSON.parse(savedIds);
         if (Array.isArray(parsed)) {
-          setRecentIds(parsed.filter((x): x is string => typeof x === "string"));
+          savedRecentIds = parsed.filter(
+            (x): x is string => typeof x === "string"
+          );
         }
       }
     } catch {
       // ignore storage restriction
     }
 
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setIsMuted(muted);
+      if (savedLocation) {
+        setUserLocation(savedLocation);
+        setPostalModalOpen(false);
+      }
+      if (savedRecentIds) {
+        setRecentIds(savedRecentIds);
+      }
+    });
+
     loadSingaporeEateries()
       .then(setEateriesDataset)
       .catch(() => {});
+
+    // Resolve the idle live/offline diagnostic from /api/status. Skipped under
+    // static export (no API routes) where we stay offline, and any failure also
+    // falls back to offline so we never imply live data when it isn't.
+    if (!IS_STATIC_EXPORT) {
+      fetch("/api/status")
+        .then((res) =>
+          res.ok &&
+          (res.headers.get("content-type") || "").includes("application/json")
+            ? (res.json() as Promise<{ demoMode?: boolean }>)
+            : Promise.reject(new Error("status unavailable"))
+        )
+        .then((data) => {
+          if (cancelled) return;
+          setLiveDataMode(data.demoMode ? "offline" : "live");
+        })
+        .catch(() => {
+          if (!cancelled) setLiveDataMode("offline");
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Real-time filter & brand-proximity deduplication stats
@@ -155,8 +219,14 @@ export default function IgatchaeatsHomePage() {
     setIsMuted(nextMuted);
   };
 
-  // Trigger the ~4-second Date-Gacha 3D sequence: Dial turns -> Capsule drops & Camera glides -> Capsule pops -> Receipt unfolds
-  const handlePressDial = async () => {
+  // Trigger the Date-Gacha 3D sequence. The /api/gacha roll is fired IMMEDIATELY
+  // on knob twist (in parallel with the knob turn + capsule tumble) and its promise
+  // is stashed in a ref. The drop choreography proceeds on its own timeline inside
+  // the Three.js RAF regardless of whether the roll has resolved: when the capsule
+  // lands it either holds in a gentle wobble (roll still pending) or cracks open
+  // (roll ready). The reveal is therefore gated on BOTH the drop finishing AND the
+  // roll resolving.
+  const handlePressDial = () => {
     if (!userLocation) {
       setPostalModalOpen(true);
       return;
@@ -164,43 +234,60 @@ export default function IgatchaeatsHomePage() {
     if (stage !== "idle") return;
 
     setErrorBanner(null);
+    pendingResultRef.current = null;
+    setResultReady(false);
     setStage("dialing");
 
-    const dialTurnDelay = new Promise((resolve) =>
-      window.setTimeout(resolve, 1050)
-    );
+    // Fire the roll immediately — do NOT gate it behind the dial-turn delay.
+    const rollPromise = executeGachaRoll({
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+      filters,
+      excludeIds: recentIds,
+    });
+    rollPromiseRef.current = rollPromise;
 
-    try {
-      const [rollRes] = await Promise.all([
-        executeGachaRoll({
-          lat: userLocation.lat,
-          lng: userLocation.lng,
-          filters,
-          excludeIds: recentIds,
-        }),
-        dialTurnDelay,
-      ]);
+    rollPromise
+      .then((rollRes) => {
+        // Ignore a resolution from a roll that was already cancelled/reset.
+        if (rollPromiseRef.current !== rollPromise) return;
+        pendingResultRef.current = rollRes;
+        rememberPlaceId(rollRes.receipt.id);
+        // Smoothly update the provisional capsule color to the real rolled color.
+        // The RAF lerps/sets this via droppedColorRef with no visible pop.
+        setDroppedColor(rollRes.receipt.capsuleColor);
+        // Signal the RAF that the result is ready; the loop stops wobbling and
+        // begins the crack-open once the capsule has finished its drop + bounce.
+        setResultReady(true);
+      })
+      .catch((err) => {
+        if (rollPromiseRef.current !== rollPromise) return;
+        rollPromiseRef.current = null;
+        pendingResultRef.current = null;
+        setResultReady(false);
+        setStage("idle");
+        setErrorBanner(
+          err instanceof Error
+            ? err.message
+            : "No matching eateries in this distance ring — adjust filters at top-left!"
+        );
+      });
 
-      pendingResultRef.current = rollRes;
-      setDroppedColor(rollRes.receipt.capsuleColor);
-      rememberPlaceId(rollRes.receipt.id);
-
-      // Transition to capsule drop + 3D camera glide-in (1.2s)
-      setStage("dropping");
-      window.setTimeout(() => {
-        // Transition to capsule glow + 3D shell pop + rising paper slip (~0.95s)
-        soundEngine.playReceiptPrint();
-        setStage("opening");
-      }, 1220);
-    } catch (err) {
-      setStage("idle");
-      setErrorBanner(
-        err instanceof Error
-          ? err.message
-          : "No matching eateries in this distance ring — adjust filters at top-left!"
-      );
-    }
+    // When the dial-turn animation completes, transition to the drop REGARDLESS of
+    // whether the roll has resolved. The capsule carries a stable provisional color
+    // until the real one arrives.
+    window.setTimeout(() => {
+      // Only advance if we are still mid-sequence (not reset/errored).
+      setStage((prev) => (prev === "dialing" ? "dropping" : prev));
+    }, 1050);
   };
+
+  // Fired by the machine exactly once when the capsule has finished its drop + bounce
+  // AND the roll result is ready: begin the crack-open stage + receipt print cue.
+  const handleCapsuleReadyToOpen = useCallback(() => {
+    soundEngine.playReceiptPrint();
+    setStage((prev) => (prev === "dropping" ? "opening" : prev));
+  }, []);
 
   const handleAnimationReadyToReveal = useCallback(() => {
     const res = pendingResultRef.current;
@@ -218,6 +305,8 @@ export default function IgatchaeatsHomePage() {
   const handleCloseReceipt = () => {
     setActiveReceipt(null);
     pendingResultRef.current = null;
+    rollPromiseRef.current = null;
+    setResultReady(false);
     setStage("idle");
   };
 
@@ -232,8 +321,17 @@ export default function IgatchaeatsHomePage() {
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden flex flex-col justify-between">
-      {/* Photorealistic 3D Singapore HDB Void Deck Downstairs Backdrop */}
-      <VoidDeckScene />
+      {/* Walkable Animal-Crossing-style 3D Singapore HDB Void Deck world.
+          Ambient stage behind the HUD; its 'Spin Gachapon' interaction invokes
+          the same handlePressDial roll path as the close-up machine. */}
+      <VoidDeckScene
+        onSpin={handlePressDial}
+        onOpenJar={() => setJarOpen(true)}
+        faceOffMode={faceOffMode}
+        onToggleFaceOff={() => setFaceOffMode((v) => !v)}
+        stage={stage}
+        receiptOpen={activeReceipt !== null}
+      />
 
       {/* =================================================================== */}
       {/* MINIMALIST FLOATING TOP CHROME (DATE-GACHA STYLE: CLEAN & SPACIOUS) */}
@@ -288,8 +386,35 @@ export default function IgatchaeatsHomePage() {
             Igatchaeats
           </h1>
 
-          {/* Top-Right: Pulled Receipts Jar + Mute Toggle */}
+          {/* Top-Right: Live Status + Pulled Receipts Jar + Mute Toggle */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {liveDataMode !== "unknown" && (
+              <span
+                id="live-data-status-pill"
+                title={
+                  liveDataMode === "live"
+                    ? "Rolls are enriched by the live Google Places API (Vercel API key active)."
+                    : "Running on the offline Singapore dataset snapshot (no live Google Places API)."
+                }
+                className={`hud-panel hidden sm:inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 font-receipt text-[10px] font-bold transition ${
+                  liveDataMode === "live"
+                    ? "text-emerald-300"
+                    : "text-neutral-400"
+                }`}
+              >
+                {liveDataMode === "live" ? (
+                  <Wifi className="h-3.5 w-3.5" />
+                ) : (
+                  <WifiOff className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {liveDataMode === "live"
+                    ? "Live Google Places"
+                    : "Offline SG Snapshot"}
+                </span>
+              </span>
+            )}
+
             {recentReceipts.length > 0 && (
               <button
                 id="open-receipts-jar-btn"
@@ -394,10 +519,12 @@ export default function IgatchaeatsHomePage() {
         <ThreeGachaponMachine
           stage={stage}
           droppedColor={droppedColor}
+          resultReady={resultReady}
           matchingCount={filterStats.matchingCount}
           distanceLabel={modeSpec.shortLabel}
           errorBanner={errorBanner}
           onPressDial={handlePressDial}
+          onCapsuleReadyToOpen={handleCapsuleReadyToOpen}
           onAnimationReadyToReveal={handleAnimationReadyToReveal}
         />
       </main>
@@ -431,6 +558,7 @@ export default function IgatchaeatsHomePage() {
         selectedTransportMode={filters.transportMode}
         totalMatchingInRadius={activeReceipt?.totalMatchingInRadius}
         cycleReset={activeReceipt?.cycleReset}
+        rollSource={activeReceipt?.source}
         onSpinAgain={handleCloseReceipt}
       />
     </div>

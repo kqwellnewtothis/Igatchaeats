@@ -207,11 +207,15 @@ export async function POST(request: NextRequest) {
             result.receipt.reviewCount = gPlace.userRatingCount;
           }
           if (gPlace?.photos?.length) {
+            // Preserve Google's returned photo order (index 0 is the Maps hero
+            // photo); take up to 5 and proxy them at maxWidthPx=1000.
             result.receipt.serverPhotoUrls = gPlace.photos
-              .slice(0, 4)
+              .slice(0, 5)
               .map((p) => p.name)
               .filter((n): n is string => Boolean(n))
-              .map((n) => `/api/photo?name=${encodeURIComponent(n)}`);
+              .map(
+                (n) => `/api/photo?name=${encodeURIComponent(n)}&maxWidthPx=1000`
+              );
           }
           if (gPlace?.regularOpeningHours?.weekdayDescriptions?.length) {
             const { dayShort } = getSingaporeNowInfo();

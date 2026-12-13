@@ -227,6 +227,53 @@ class GachaSoundEngine {
     });
   }
 
+  /** Cute synthesized community-cat "meow" when the avatar pets the void-deck cat */
+  public playCatMeow(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Two-syllable pitch arc ("me-ow"): rise then fall for a friendly cat call.
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.linearRampToValueAtTime(880, now + 0.12);
+    osc.frequency.linearRampToValueAtTime(430, now + 0.34);
+
+    // Soft formant-ish band so it reads as a vocal "meow", not a buzzer.
+    const filter = ctx.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.setValueAtTime(1100, now);
+    filter.frequency.linearRampToValueAtTime(760, now + 0.34);
+    filter.Q.setValueAtTime(5, now);
+
+    gain.gain.setValueAtTime(0.0008, now);
+    gain.gain.exponentialRampToValueAtTime(0.16, now + 0.05);
+    gain.gain.setValueAtTime(0.16, now + 0.18);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.38);
+
+    // Gentle shimmer harmonic on top for a cuter timbre.
+    const shimmer = ctx.createOscillator();
+    const shimmerGain = ctx.createGain();
+    shimmer.type = "sine";
+    shimmer.frequency.setValueAtTime(1040, now);
+    shimmer.frequency.linearRampToValueAtTime(1760, now + 0.12);
+    shimmer.frequency.linearRampToValueAtTime(860, now + 0.34);
+    shimmerGain.gain.setValueAtTime(0.05, now + 0.03);
+    shimmerGain.gain.exponentialRampToValueAtTime(0.001, now + 0.33);
+    shimmer.connect(shimmerGain);
+    shimmerGain.connect(ctx.destination);
+    shimmer.start(now + 0.02);
+    shimmer.stop(now + 0.35);
+  }
+
   /** Cheerful 3-coin refill jingle */
   public playRefillChime(): void {
     const ctx = this.getContext();

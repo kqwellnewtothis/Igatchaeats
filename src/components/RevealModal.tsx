@@ -9,7 +9,10 @@ import {
   CarTaxiFront,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  ImageOff,
   Clock,
   Copy,
   ExternalLink,
@@ -22,6 +25,8 @@ import {
   Share2,
   Star,
   Users,
+  Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -32,6 +37,7 @@ import { formatMeters, TRANSPORT_MODE_SPEC } from "@/lib/singapore";
 import { soundEngine } from "@/lib/sound";
 import type {
   DayBusinessHours,
+  GachaRollResponse,
   RolledEateryReceipt,
   TransportMode,
   UserLocation,
@@ -43,6 +49,8 @@ interface RevealModalProps {
   selectedTransportMode: TransportMode;
   totalMatchingInRadius?: number;
   cycleReset?: boolean;
+  /** Where this roll came from, for the live/offline diagnostic pill. */
+  rollSource?: GachaRollResponse["source"];
   onSpinAgain: () => void;
 }
 
@@ -63,12 +71,17 @@ export function RevealModal({
   selectedTransportMode,
   totalMatchingInRadius,
   cycleReset,
+  rollSource,
   onSpinAgain,
 }: RevealModalProps) {
   const [photoResult, setPhotoResult] = useState<RealStorePhotoResult | null>(
     null
   );
+  const [photoLoading, setPhotoLoading] = useState(true);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+  // Quota-friendly lazy loading: only photos the user has navigated to are
+  // mounted/fetched. Photo #1 (index 0) is always requested on open.
+  const [requestedPhotoIdxs, setRequestedPhotoIdxs] = useState<number[]>([0]);
   const [mediaTab, setMediaTab] = useState<MediaTab>("streetview");
   const [hoursExpanded, setHoursExpanded] = useState(false);
   const [crowdDay, setCrowdDay] = useState<DayBusinessHours["short"]>("Fri");
@@ -79,26 +92,35 @@ export function RevealModal({
     let cancelled = false;
     if (!receipt) return;
 
-    setPhotoResult(null);
-    setActivePhotoIdx(0);
-    setMediaTab(
-      receipt.serverPhotoUrls && receipt.serverPhotoUrls.length > 0
-        ? "photo"
-        : "streetview"
-    );
-    setHoursExpanded(false);
-    setCrowdDay(receipt.popularTimes.todayShort);
-    setCopiedAddr(false);
-    setCopiedShare(false);
+    // Reset per-receipt view state in a microtask so this effect never calls
+    // setState synchronously in its body (react-hooks/set-state-in-effect).
+    // The Store Photo tab is always the default: it shows the real Google hero
+    // photo, or an honest empty frame if the stall has none.
+    const todayShort = receipt.popularTimes.todayShort;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setPhotoResult(null);
+      setPhotoLoading(true);
+      setActivePhotoIdx(0);
+      setRequestedPhotoIdxs([0]);
+      setMediaTab("photo");
+      setHoursExpanded(false);
+      setCrowdDay(todayShort);
+      setCopiedAddr(false);
+      setCopiedShare(false);
+    });
 
     resolveRealStorePhoto(receipt)
       .then((res) => {
-        if (!cancelled && res && res.imageUrls.length > 0) {
+        if (cancelled) return;
+        if (res && res.imageUrls.length > 0) {
           setPhotoResult(res);
-          setMediaTab("photo");
         }
+        setPhotoLoading(false);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setPhotoLoading(false);
+      });
 
     return () => {
       cancelled = true;
@@ -110,6 +132,18 @@ export function RevealModal({
   const { travel, popularTimes } = receipt;
   const activeBars = popularTimes.byDay[crowdDay] || new Array(18).fill(0);
   const isViewingTodayCrowd = crowdDay === popularTimes.todayShort;
+
+  const photoCount = photoResult?.imageUrls.length ?? 0;
+
+  // Navigate the carousel and mark the target photo as requested so its <img>
+  // mounts/fetches only once the user actually reaches it.
+  const goToPhoto = (idx: number) => {
+    if (idx < 0 || idx >= photoCount) return;
+    setActivePhotoIdx(idx);
+    setRequestedPhotoIdxs((prev) =>
+      prev.includes(idx) ? prev : [...prev, idx]
+    );
+  };
 
   const buildDirectionsUrl = (mode: "walking" | "transit" | "driving") => {
     const params = new URLSearchParams({
@@ -175,16 +209,19 @@ export function RevealModal({
     setTimeout(() => setCopiedAddr(false), 2000);
   };
 
+  // Ready-to-paste WhatsApp/Telegram makan invite. Contains every brief-required
+  // field: stall name, star rating, price RANGE band ($/$$/$$$), distance with
+  // BOTH walking and transit (bus/MRT) ETA, and a direct Google Maps link.
   const handleShareReceipt = async () => {
     soundEngine.playUiTap();
     const text = [
-      `🧾 IGATCHAEATS MAKAN RECEIPT (${receipt.receiptNo})`,
+      `🧾 Makan plan from Igatchaeats!`,
       `📍 ${receipt.cleanStoreName}${receipt.unit ? ` (${receipt.unit})` : ""}`,
       `🏢 ${receipt.address}`,
-      `⭐ ${receipt.rating.toFixed(1)} (${receipt.reviewCount} reviews) · ~S$${receipt.pricePax}/pax (${receipt.priceSymbol})`,
-      `🕒 ${receipt.openStatusText} · ${popularTimes.liveSummary}`,
-      `🚶 Walk ${travel.walkMinutes}m (${formatMeters(travel.walkMeters)}) | 🚌 Bus ${travel.busMinutes}m | 🚕 Car ${travel.taxiMinutes}m (${travel.taxiFareRange})`,
-      `🗺️ Route: ${primaryDirectionsUrl}`,
+      `⭐ ${receipt.rating.toFixed(1)}/5 (${receipt.reviewCount.toLocaleString()} reviews)`,
+      `💰 ${receipt.priceSymbol} · ~S$${receipt.pricePax}/pax`,
+      `🚶 Walk ${travel.walkMinutes} min (${formatMeters(travel.walkMeters)}) · 🚌 Bus/MRT ${travel.busMinutes} min`,
+      `🗺️ Google Maps: ${primaryDirectionsUrl}`,
     ].join("\n");
 
     if (typeof navigator !== "undefined" && navigator.share) {
@@ -254,18 +291,44 @@ export function RevealModal({
                 </div>
               </div>
 
-              <button
-                id="close-reveal-modal-btn"
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiTap();
-                  onSpinAgain();
-                }}
-                aria-label="Close receipt"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-neutral-400/70 bg-white/80 text-neutral-800 hover:bg-neutral-200 cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex shrink-0 items-start gap-1.5">
+                {/* Diagnostic data-source pill: Live Google Places vs Offline SG
+                    Snapshot, driven by the real roll source. When live, it makes
+                    clear the Vercel Google Places key is active. */}
+                {rollSource &&
+                  (rollSource === "google_places_live" ? (
+                    <span
+                      id="roll-source-pill"
+                      title="This roll used the live Google Places API (Vercel API key active)."
+                      className="inline-flex items-center gap-1 rounded border border-emerald-600/60 bg-emerald-50 px-1.5 py-0.5 font-receipt text-[9px] font-bold text-emerald-800"
+                    >
+                      <Wifi className="h-3 w-3" />
+                      LIVE PLACES
+                    </span>
+                  ) : (
+                    <span
+                      id="roll-source-pill"
+                      title="This roll used the offline Singapore dataset snapshot (no live Google Places API)."
+                      className="inline-flex items-center gap-1 rounded border border-neutral-400/70 bg-neutral-100 px-1.5 py-0.5 font-receipt text-[9px] font-bold text-neutral-600"
+                    >
+                      <WifiOff className="h-3 w-3" />
+                      OFFLINE SNAPSHOT
+                    </span>
+                  ))}
+
+                <button
+                  id="close-reveal-modal-btn"
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiTap();
+                    onSpinAgain();
+                  }}
+                  aria-label="Close receipt"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-neutral-400/70 bg-white/80 text-neutral-800 hover:bg-neutral-200 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* 2. GOOGLE DIRECTORY HERO MEDIA: 360° STREET VIEW STOREFRONT · VERIFIED PHOTO · MAP PIN */}
@@ -273,20 +336,18 @@ export function RevealModal({
               {/* Media Mode Selector Tabs */}
               <div className="flex items-center justify-between gap-1">
                 <div className="inline-flex rounded-lg border border-neutral-300 bg-neutral-200/70 p-0.5 font-receipt text-[10px] font-bold">
-                  {photoResult && photoResult.imageUrls.length > 0 && (
-                    <button
-                      id="tab-media-photo"
-                      type="button"
-                      onClick={() => setMediaTab("photo")}
-                      className={`rounded-md px-2 py-1 transition cursor-pointer ${
-                        mediaTab === "photo"
-                          ? "bg-neutral-900 text-[#FAF8F2]"
-                          : "text-neutral-700 hover:text-neutral-950"
-                      }`}
-                    >
-                      Store Photo
-                    </button>
-                  )}
+                  <button
+                    id="tab-media-photo"
+                    type="button"
+                    onClick={() => setMediaTab("photo")}
+                    className={`rounded-md px-2 py-1 transition cursor-pointer ${
+                      mediaTab === "photo"
+                        ? "bg-neutral-900 text-[#FAF8F2]"
+                        : "text-neutral-700 hover:text-neutral-950"
+                    }`}
+                  >
+                    Store Photo
+                  </button>
                   <button
                     id="tab-media-streetview"
                     type="button"
@@ -327,39 +388,95 @@ export function RevealModal({
 
               {/* Active Media Viewport */}
               <div className="relative h-44 sm:h-48 w-full overflow-hidden rounded-lg border border-neutral-400 bg-neutral-900">
-                {mediaTab === "photo" &&
-                photoResult &&
-                photoResult.imageUrls[activePhotoIdx] ? (
+                {mediaTab === "photo" && photoResult && photoCount > 0 ? (
                   <>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={photoResult.imageUrls[activePhotoIdx]}
-                      alt={photoResult.caption}
-                      referrerPolicy="no-referrer"
-                      onError={() => setMediaTab("streetview")}
-                      className="h-full w-full object-cover"
-                    />
-                    {photoResult.imageUrls.length > 1 && (
-                      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-1.5 rounded-full bg-black/60 px-2 py-1">
-                        {photoResult.imageUrls.map((u, idx) => (
-                          <button
-                            key={u}
-                            type="button"
-                            onClick={() => setActivePhotoIdx(idx)}
-                            aria-label={`Photo ${idx + 1}`}
-                            className={`h-2 w-2 rounded-full ${
-                              idx === activePhotoIdx
-                                ? "bg-white"
-                                : "bg-white/40"
-                            }`}
-                          />
-                        ))}
-                      </div>
+                    {/* Lazy carousel: only photos the user has navigated to are
+                        mounted. Photo #1 loads on open; #2–#5 load on advance. */}
+                    {photoResult.imageUrls.map((url, idx) =>
+                      requestedPhotoIdxs.includes(idx) ? (
+                        /* eslint-disable-next-line @next/next/no-img-element */
+                        <img
+                          key={url}
+                          src={url}
+                          alt={`${photoResult.caption} (${idx + 1})`}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
+                            idx === activePhotoIdx
+                              ? "opacity-100"
+                              : "opacity-0 pointer-events-none"
+                          }`}
+                        />
+                      ) : null
+                    )}
+
+                    {photoCount > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => goToPhoto(activePhotoIdx - 1)}
+                          disabled={activePhotoIdx === 0}
+                          aria-label="Previous photo"
+                          className="absolute left-1.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/75 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          <ChevronLeft className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => goToPhoto(activePhotoIdx + 1)}
+                          disabled={activePhotoIdx === photoCount - 1}
+                          aria-label="Next photo"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/75 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                        >
+                          <ChevronRight className="h-4 w-4" />
+                        </button>
+                        <div className="absolute bottom-2 left-1/2 -translate-x-1/2 flex gap-1.5 rounded-full bg-black/60 px-2 py-1">
+                          {photoResult.imageUrls.map((u, idx) => (
+                            <button
+                              key={u}
+                              type="button"
+                              onClick={() => goToPhoto(idx)}
+                              aria-label={`Photo ${idx + 1}`}
+                              className={`h-2 w-2 rounded-full cursor-pointer ${
+                                idx === activePhotoIdx
+                                  ? "bg-white"
+                                  : "bg-white/40"
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      </>
                     )}
                     <span className="absolute bottom-1.5 right-2 rounded bg-black/70 px-1.5 py-0.5 font-receipt text-[9px] text-neutral-200">
                       {photoResult.caption}
                     </span>
                   </>
+                ) : mediaTab === "photo" && photoLoading ? (
+                  /* Resolving the real Google photo server-side. */
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#F4F1E8] px-4 text-center">
+                    <Camera className="h-6 w-6 animate-pulse text-neutral-400" />
+                    <p className="font-receipt text-[11px] font-bold text-neutral-600">
+                      Loading Google Maps photo…
+                    </p>
+                  </div>
+                ) : mediaTab === "photo" ? (
+                  /* Honest thermal empty frame: this stall has no real Google
+                     Maps photo. No streetview-as-photo or generic fallback. */
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#F4F1E8] px-4 text-center">
+                    <ImageOff className="h-6 w-6 text-neutral-400" />
+                    <p className="font-receipt text-[11px] font-bold text-neutral-700">
+                      No Google Maps photos for this stall yet.
+                    </p>
+                    <a
+                      href={googleStoreDirectoryUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-neutral-400 bg-white px-2.5 py-1 font-receipt text-[10px] font-bold text-neutral-900 hover:bg-neutral-100"
+                    >
+                      <Camera className="h-3 w-3" />
+                      View Photos on Google Maps ↗
+                    </a>
+                  </div>
                 ) : mediaTab === "streetview" ? (
                   <iframe
                     title={`Google 360 Street View of ${receipt.cleanStoreName}`}

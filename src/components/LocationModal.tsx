@@ -36,22 +36,38 @@ export function LocationModal({
 
   useEffect(() => {
     if (isOpen && currentLocation?.postal) {
-      setPostalInput(currentLocation.postal);
+      const postal = currentLocation.postal;
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) setPostalInput(postal);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
   }, [isOpen, currentLocation]);
 
   // Live instant OneMap building preview as soon as 6 digits are typed
   useEffect(() => {
     const clean = postalInput.replace(/\D/g, "");
+    let cancelled = false;
+
     if (clean.length !== 6) {
-      setPreviewLoc(null);
-      setErrorMsg(null);
-      return;
+      queueMicrotask(() => {
+        if (cancelled) return;
+        setPreviewLoc(null);
+        setErrorMsg(null);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
 
-    let cancelled = false;
-    setLoading(true);
-    setErrorMsg(null);
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setLoading(true);
+      setErrorMsg(null);
+    });
 
     lookupExactPostalCode(clean)
       .then((loc) => {
