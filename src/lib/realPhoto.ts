@@ -5,146 +5,42 @@ import type { RolledEateryReceipt } from "./types";
 export interface RealStorePhotoResult {
   imageUrls: string[];
   caption: string;
-  matchType: "google_places" | "verified_store" | "verified_venue";
+  matchType: "google_places";
 }
 
-const PHOTO_CACHE_PREFIX = "igatchaeats_verified_photo_v3_";
+const PHOTO_CACHE_PREFIX = "igatchaeats_verified_photo_v4_";
 
-const EXCLUDED_TITLE_TOKENS = [
-  ".svg",
-  ".pdf",
-  ".ogg",
-  ".webm",
-  ".tif",
-  "map",
-  "logo",
-  "icon",
-  "diagram",
-  "flag",
-  "coat_of_arms",
-  "symbol",
-  "chart",
-  "graph",
-  "bus",
-  "mrt_train",
-  "train",
-  "station_exit",
-  "vesak",
-  "parade",
-  "construction",
-  "locator",
-  "silhouette",
-];
-
-const GENERIC_WORDS = new Set([
-  "singapore",
-  "restaurant",
-  "restaurants",
-  "cafe",
-  "coffee",
-  "bakery",
-  "kitchen",
-  "food",
-  "centre",
-  "center",
-  "market",
-  "hawker",
-  "mall",
-  "plaza",
-  "point",
-  "square",
-  "hub",
-  "city",
-  "street",
-  "road",
-  "avenue",
-  "lane",
-  "blk",
-  "block",
-  "the",
-  "and",
-  "house",
-  "shop",
-  "stall",
-  "express",
-  "pte",
-  "ltd",
-]);
-
-interface WikimediaPage {
-  pageid?: number;
-  index?: number;
-  title?: string;
-  imageinfo?: Array<{
-    thumburl?: string;
-    url?: string;
-    width?: number;
-    height?: number;
-  }>;
-}
-
-function getDistinctiveTokens(phrase: string): string[] {
-  return phrase
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w));
-}
+const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "true";
 
 /**
- * Strictly accepts ONLY Wikimedia photos whose filename/title explicitly matches
- * the distinctive tokens of the store or its exact parent venue (mall / hawker centre).
- * Never runs loose street geosearches, ensuring zero unrelated street photos!
+ * Resolves ONLY real Google Places photos for a rolled stall.
+ *
+ * 1. If the server already attached official Google Places photo proxy URLs
+ *    (`serverPhotoUrls`, from a live-enriched roll), return them directly.
+ * 2. Otherwise, for an offline dataset roll while a key is configured, ask the
+ *    server-side resolver (`/api/place-photos`) to match the exact stall by
+ *    name + coordinates and hand back `/api/photo` proxy URLs. The Google Maps
+ *    API key never reaches the client.
+ *
+ * There is no generic or neighborhood fallback image: if no real Google photo
+ * exists, this returns null and the caller renders an honest empty state.
  */
-function pickStrictlyVerifiedPhotos(
-  pagesMap: Record<string, WikimediaPage> | undefined,
-  requiredTokens: string[]
-): string[] {
-  if (!pagesMap || requiredTokens.length === 0) return [];
-  const pages = Object.values(pagesMap).sort(
-    (a, b) => (a.index ?? 999) - (b.index ?? 999)
-  );
-
-  const urls: string[] = [];
-  for (const p of pages) {
-    const rawTitle = p.title || "";
-    const lowerTitle = rawTitle.toLowerCase().replace(/[_-]+/g, " ");
-    if (EXCLUDED_TITLE_TOKENS.some((bad) => lowerTitle.includes(bad))) {
-      continue;
-    }
-
-    // Require at least the primary distinctive token (or 2 tokens if 3+ tokens exist) to appear in the actual image title!
-    const matchedCount = requiredTokens.filter((tok) =>
-      lowerTitle.includes(tok)
-    ).length;
-    const minRequired = requiredTokens.length >= 2 ? 2 : 1;
-    if (matchedCount < minRequired && !lowerTitle.includes(requiredTokens[0])) {
-      continue;
-    }
-
-    const info = p.imageinfo?.[0];
-    if (!info) continue;
-    if ((info.width ?? 800) < 320 || (info.height ?? 600) < 200) continue;
-
-    const url = info.thumburl || info.url;
-    if (url && !urls.includes(url)) {
-      urls.push(url);
-      if (urls.length >= 3) break;
-    }
-  }
-  return urls;
-}
-
 export async function resolveRealStorePhoto(
   receipt: RolledEateryReceipt
 ): Promise<RealStorePhotoResult | null> {
-  // 1. Official Google Business Directory photos from Places API proxy when configured
+  // 1. Official Google Places photos already attached by the gacha route.
   if (receipt.serverPhotoUrls && receipt.serverPhotoUrls.length > 0) {
     return {
       imageUrls: receipt.serverPhotoUrls,
-      caption: `${receipt.cleanStoreName} · Google Directory Photo`,
+      caption: `${receipt.cleanStoreName} · Google Maps Photo`,
       matchType: "google_places",
     };
+  }
+
+  // Static export (GitHub Pages) has no API routes; render the honest empty
+  // state instead of attempting a resolver call.
+  if (IS_STATIC_EXPORT) {
+    return null;
   }
 
   const cacheKey = `${PHOTO_CACHE_PREFIX}${receipt.id}`;
@@ -158,83 +54,32 @@ export async function resolveRealStorePhoto(
     }
   }
 
+  // 2. Server-side resolve the exact Google Places photos for an offline roll.
   try {
-    // 2. Strict Title-Verified Store Match
-    const storeTokens = getDistinctiveTokens(receipt.cleanStoreName);
-    if (storeTokens.length > 0) {
-      const params = new URLSearchParams({
-        action: "query",
-        generator: "search",
-        gsrsearch: `filetype:bitmap intitle:"${storeTokens[0]}" "${receipt.cleanStoreName}" Singapore`,
-        gsrnamespace: "6",
-        gsrlimit: "6",
-        prop: "imageinfo",
-        iiprop: "url|size",
-        iiurlwidth: "800",
-        format: "json",
-        origin: "*",
-      });
-      const res = await fetch(
-        `https://commons.wikimedia.org/w/api.php?${params.toString()}`
-      );
-      if (res.ok) {
-        const data = (await res.json()) as {
-          query?: { pages?: Record<string, WikimediaPage> };
+    const params = new URLSearchParams({
+      name: `${receipt.cleanStoreName} ${receipt.address}`,
+      lat: String(receipt.lat),
+      lng: String(receipt.lng),
+    });
+    const res = await fetch(`/api/place-photos?${params.toString()}`);
+    if (res.ok) {
+      const data = (await res.json()) as { photoUrls?: string[] };
+      const photoUrls = data.photoUrls || [];
+      if (photoUrls.length > 0) {
+        const out: RealStorePhotoResult = {
+          imageUrls: photoUrls,
+          caption: `${receipt.cleanStoreName} · Google Maps Photo`,
+          matchType: "google_places",
         };
-        const hits = pickStrictlyVerifiedPhotos(data.query?.pages, storeTokens);
-        if (hits.length > 0) {
-          const out: RealStorePhotoResult = {
-            imageUrls: hits,
-            caption: `${receipt.cleanStoreName} · Verified Photo`,
-            matchType: "verified_store",
-          };
-          saveCache(cacheKey, JSON.stringify(out));
-          return out;
-        }
+        saveCache(cacheKey, JSON.stringify(out));
+        return out;
       }
     }
-
-    // 3. Strict Title-Verified Exact Parent Venue (Hawker Centre / Shopping Mall) Match
-    if (receipt.venue) {
-      const venueTokens = getDistinctiveTokens(receipt.venue);
-      if (venueTokens.length > 0) {
-        const params = new URLSearchParams({
-          action: "query",
-          generator: "search",
-          gsrsearch: `filetype:bitmap "${receipt.venue}" Singapore`,
-          gsrnamespace: "6",
-          gsrlimit: "6",
-          prop: "imageinfo",
-          iiprop: "url|size",
-          iiurlwidth: "800",
-          format: "json",
-          origin: "*",
-        });
-        const res = await fetch(
-          `https://commons.wikimedia.org/w/api.php?${params.toString()}`
-        );
-        if (res.ok) {
-          const data = (await res.json()) as {
-            query?: { pages?: Record<string, WikimediaPage> };
-          };
-          const hits = pickStrictlyVerifiedPhotos(
-            data.query?.pages,
-            venueTokens
-          );
-          if (hits.length > 0) {
-            const out: RealStorePhotoResult = {
-              imageUrls: hits,
-              caption: `${receipt.venue} · Verified Venue Photo`,
-              matchType: "verified_venue",
-            };
-            saveCache(cacheKey, JSON.stringify(out));
-            return out;
-          }
-        }
-      }
-    }
+    // A 404 means no key configured (demo mode); any other non-ok or empty
+    // result means the stall has no real Google photo — fall through to NONE.
   } catch {
-    // Cleanly fall back to live Google Street View 360° Storefront
+    // Network / resolver failure — render the honest empty state.
+    return null;
   }
 
   saveCache(cacheKey, "NONE");
