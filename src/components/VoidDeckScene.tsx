@@ -50,6 +50,17 @@ interface AvatarSelection {
 }
 
 const AVATAR_STORAGE_KEY = "igatchaeats_avatar_v1";
+const HINT_STORAGE_KEY = "igatchaeats_voiddeck_hint_v1";
+
+/** Whether the first-load walk-up hint was previously dismissed. */
+function readHintDismissed(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(HINT_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 const SHIRT_COLORS: number[] = [0xe8604c, 0x2f8fd6, 0x45b06a, 0xf0b63c];
 const SHIRT_SWATCH_CSS = ["#e8604c", "#2f8fd6", "#45b06a", "#f0b63c"];
@@ -289,6 +300,10 @@ export function VoidDeckScene({
   const [cameraFocus, setCameraFocus] = useState<boolean>(false);
   const [nearest, setNearest] = useState<VoidDeckInteractable | null>(null);
 
+  // Lightweight, dismissible first-load hint. Starts hidden to match SSR output,
+  // then is shown on mount unless the player already dismissed it (persisted).
+  const [hintDismissed, setHintDismissed] = useState<boolean>(true);
+
   // Prop mirrors read inside the RAF / handlers (never re-create the scene).
   const onSpinRef = useRef(onSpin);
   const onOpenJarRef = useRef(onOpenJar);
@@ -340,6 +355,30 @@ export function VoidDeckScene({
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Reveal the first-load hint on mount unless it was dismissed on a prior visit.
+  // Deferred via queueMicrotask so the effect body never calls setState directly.
+  useEffect(() => {
+    let cancelled = false;
+    const dismissed = readHintDismissed();
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setHintDismissed(dismissed);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleDismissHint = useCallback(() => {
+    soundEngine.playUiTap();
+    setHintDismissed(true);
+    try {
+      window.localStorage.setItem(HINT_STORAGE_KEY, "1");
+    } catch {
+      // ignore storage restrictions
+    }
   }, []);
 
   const persistAvatar = useCallback((next: AvatarSelection) => {
@@ -485,22 +524,28 @@ export function VoidDeckScene({
     floor.receiveShadow = true;
     scene.add(floor);
 
-    // Ceiling slab (void-deck underside of the block above).
-    const ceilGeo = trackGeo(new THREE.BoxGeometry(WORLD_HALF * 2, 0.3, WORLD_HALF * 2));
-    const ceilMat = trackMat(
+    // Back-edge soffit beam only (the underside of the block ABOVE the letterbox
+    // wall and BLK 888 plate). The deck used to be fully roofed, which boxed the
+    // follow-cam in and hid the walkable space; keeping just a shallow back beam
+    // preserves the authentic "void-deck under the block" read while leaving the
+    // isometric view open to the sky for the Animal-Crossing-style landing.
+    const soffitGeo = trackGeo(new THREE.BoxGeometry(WORLD_HALF * 2, 0.3, 1.8));
+    const soffitMat = trackMat(
       new THREE.MeshStandardMaterial({ color: 0xcfc6b4, roughness: 1 })
     );
-    const ceiling = new THREE.Mesh(ceilGeo, ceilMat);
-    ceiling.position.y = 4.4;
-    scene.add(ceiling);
+    const soffit = new THREE.Mesh(soffitGeo, soffitMat);
+    soffit.position.set(0, 4.4, -WORLD_HALF + 0.9);
+    scene.add(soffit);
 
     // ---- Overhead fluorescent tube lamps ------------------------------------
+    // Clustered under the back soffit so they still read as void-deck ceiling
+    // lamps now that the full roof slab is gone.
     const tubeGeo = trackGeo(new THREE.BoxGeometry(2.6, 0.12, 0.26));
     [
-      [-2.6, -2],
-      [2.6, -2],
-      [-2.6, 2.2],
-      [2.6, 2.2],
+      [-2.6, -WORLD_HALF + 0.9],
+      [2.6, -WORLD_HALF + 0.9],
+      [-2.6, -WORLD_HALF + 2.4],
+      [2.6, -WORLD_HALF + 2.4],
     ].forEach(([tx, tz]) => {
       const tubeMat = trackMat(
         new THREE.MeshStandardMaterial({
@@ -1270,6 +1315,27 @@ export function VoidDeckScene({
     <div className="fixed inset-0 z-0 overflow-hidden select-none">
       {/* Three.js walkable void-deck canvas (interactive, sits behind the HUD). */}
       <div ref={mountRef} className="absolute inset-0 h-full w-full touch-none" />
+
+      {/* Dismissible first-load hint (character-first flow). The wrapper never
+          captures pointer events so it cannot block walking/interaction; only
+          the dismiss button is clickable. */}
+      {!hintDismissed && (
+        <div className="pointer-events-none absolute inset-x-0 top-20 z-10 flex justify-center px-4">
+          <div className="hud-panel flex items-center gap-3 rounded-full px-4 py-2 text-[11px] font-semibold text-neutral-100 shadow-lg">
+            <span>
+              Walk up to the gachapon machine to roll - WASD, tap, or joystick
+            </span>
+            <button
+              type="button"
+              onClick={handleDismissHint}
+              aria-label="Dismiss hint"
+              className="pointer-events-auto rounded-full bg-neutral-800/80 px-2 py-0.5 text-neutral-200 hover:bg-neutral-700 transition cursor-pointer"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Avatar switcher pill (bottom-left) */}
       <div className="pointer-events-auto absolute bottom-3 left-3 z-10 flex flex-col gap-1.5">

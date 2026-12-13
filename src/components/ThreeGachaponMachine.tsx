@@ -849,9 +849,21 @@ export function ThreeGachaponMachine({
       const tSec = now * 0.001;
       const curStage = stageRef.current;
 
-      // The receipt overlay hides the machine: idle the GPU/main thread so
-      // receipt taps stay snappy on low-end phones.
-      if (curStage === "revealed" && lastStage === "revealed" && now - lastRenderAt < 160) {
+      // The machine is fully hidden during "idle" (the walkable void deck
+      // covers it with a transparent, pointer-events-none overlay) and during
+      // "revealed" (the receipt overlay covers it). In both cases idle the
+      // GPU/main thread to a low heartbeat so only one heavy WebGL scene drives
+      // frames at a time and receipt/exploration taps stay snappy on low-end
+      // phones. Only throttle when no transition is pending (curStage ===
+      // lastStage); this guard stays BEFORE the transition-detection block so
+      // the first frame after any transition (including into idle/dialing)
+      // always runs its setup before throttling resumes. The active animated
+      // stages (dialing/dropping/opening) are never throttled.
+      if (
+        (curStage === "idle" || curStage === "revealed") &&
+        curStage === lastStage &&
+        now - lastRenderAt < 160
+      ) {
         return;
       }
       lastRenderAt = now;
