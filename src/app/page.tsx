@@ -73,15 +73,23 @@ export default function IgatchaeatsHomePage() {
 
   // Hydrate saved postal code, mute setting, session memory, and preload 16,720 eateries
   useEffect(() => {
-    setIsMuted(soundEngine.isMuted());
+    let cancelled = false;
 
+    // Read client-only state (WebAudio mute + localStorage) once on mount, then
+    // apply it in a microtask so the effect body never calls setState
+    // synchronously (react-hooks/set-state-in-effect). Keeping the reads in a
+    // post-mount effect (rather than a lazy initializer) preserves the original
+    // hydration timing and avoids SSR hydration mismatches.
+    const muted = soundEngine.isMuted();
+
+    let savedLocation: UserLocation | null = null;
+    let savedRecentIds: string[] | null = null;
     try {
       const savedLoc = window.localStorage.getItem(SAVED_POSTAL_STORAGE_KEY);
       if (savedLoc) {
         const parsedLoc = JSON.parse(savedLoc) as UserLocation;
         if (parsedLoc?.postal && parsedLoc?.lat && parsedLoc?.lng) {
-          setUserLocation(parsedLoc);
-          setPostalModalOpen(false);
+          savedLocation = parsedLoc;
         }
       }
 
@@ -89,16 +97,34 @@ export default function IgatchaeatsHomePage() {
       if (savedIds) {
         const parsed = JSON.parse(savedIds);
         if (Array.isArray(parsed)) {
-          setRecentIds(parsed.filter((x): x is string => typeof x === "string"));
+          savedRecentIds = parsed.filter(
+            (x): x is string => typeof x === "string"
+          );
         }
       }
     } catch {
       // ignore storage restriction
     }
 
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setIsMuted(muted);
+      if (savedLocation) {
+        setUserLocation(savedLocation);
+        setPostalModalOpen(false);
+      }
+      if (savedRecentIds) {
+        setRecentIds(savedRecentIds);
+      }
+    });
+
     loadSingaporeEateries()
       .then(setEateriesDataset)
       .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Real-time filter & brand-proximity deduplication stats

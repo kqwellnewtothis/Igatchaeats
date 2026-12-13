@@ -37,6 +37,21 @@ const ALL_CAPSULE_COLORS: CapsuleColor[] = [
   "crimson",
 ];
 
+function detectWebglSupport(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return true;
+  }
+  try {
+    const canvas = document.createElement("canvas");
+    return !!(
+      window.WebGLRenderingContext &&
+      (canvas.getContext("webgl") || canvas.getContext("experimental-webgl"))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
@@ -204,7 +219,7 @@ export function ThreeGachaponMachine({
   onAnimationReadyToReveal,
 }: ThreeGachaponMachineProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const [webglSupported, setWebglSupported] = useState(true);
+  const [webglSupported] = useState(detectWebglSupport);
   const [dialHitbox, setDialHitbox] = useState<{
     left: number;
     top: number;
@@ -256,7 +271,7 @@ export function ThreeGachaponMachine({
 
   useEffect(() => {
     const container = mountRef.current;
-    if (!container) return;
+    if (!container || !webglSupported) return;
 
     const prefersReducedMotion =
       typeof window !== "undefined" &&
@@ -270,7 +285,6 @@ export function ThreeGachaponMachine({
         powerPreference: "high-performance",
       });
     } catch {
-      setWebglSupported(false);
       return;
     }
 
@@ -1094,6 +1108,9 @@ export function ThreeGachaponMachine({
       plaqueMeshRef.current = null;
       renderer.dispose();
     };
+    // webglSupported comes from a lazy useState initializer and is stable for the
+    // component lifetime, so the renderer/scene is created exactly once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (

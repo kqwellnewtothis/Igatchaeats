@@ -79,17 +79,23 @@ export function RevealModal({
     let cancelled = false;
     if (!receipt) return;
 
-    setPhotoResult(null);
-    setActivePhotoIdx(0);
-    setMediaTab(
+    // Reset per-receipt view state in a microtask so this effect never calls
+    // setState synchronously in its body (react-hooks/set-state-in-effect).
+    const initialMediaTab: MediaTab =
       receipt.serverPhotoUrls && receipt.serverPhotoUrls.length > 0
         ? "photo"
-        : "streetview"
-    );
-    setHoursExpanded(false);
-    setCrowdDay(receipt.popularTimes.todayShort);
-    setCopiedAddr(false);
-    setCopiedShare(false);
+        : "streetview";
+    const todayShort = receipt.popularTimes.todayShort;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setPhotoResult(null);
+      setActivePhotoIdx(0);
+      setMediaTab(initialMediaTab);
+      setHoursExpanded(false);
+      setCrowdDay(todayShort);
+      setCopiedAddr(false);
+      setCopiedShare(false);
+    });
 
     resolveRealStorePhoto(receipt)
       .then((res) => {
