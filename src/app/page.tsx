@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   MapPin,
   ReceiptText,
@@ -319,6 +320,16 @@ export default function IgatchaeatsHomePage() {
 
   const modeSpec = TRANSPORT_MODE_SPEC[filters.transportMode];
 
+  // The close-up machine only takes over the view while a roll sequence is
+  // active. During "idle" the walkable void deck is the primary experience and
+  // must stay fully interactive, so the close-up overlay is faded out AND made
+  // pointer-events-transparent (the void deck sits beneath at z-0).
+  const closeUpActive = stage !== "idle";
+
+  // Honour prefers-reduced-motion for the zoom-in/out overlay transition, the
+  // same way the Three.js scenes gate their motion.
+  const prefersReducedMotion = useReducedMotion();
+
   return (
     <div className="relative h-dvh w-screen overflow-hidden flex flex-col justify-between">
       {/* Walkable Animal-Crossing-style 3D Singapore HDB Void Deck world.
@@ -513,9 +524,40 @@ export default function IgatchaeatsHomePage() {
       </header>
 
       {/* =================================================================== */}
-      {/* FULL-SCREEN THREE.JS 3D GACHAPON MACHINE STAGE                      */}
+      {/* FOCUSED THREE.JS 3D GACHAPON CLOSE-UP (OVERLAY, NOT A PERMANENT    */}
+      {/* FULL-SCREEN TRAP).                                                 */}
+      {/*                                                                     */}
+      {/* The machine component stays MOUNTED at all times so its single     */}
+      {/* renderer/RAF (created once in a useEffect) keeps its stage history: */}
+      {/* its RAF seeds lastStage from "idle", so the idle->dialing edge      */}
+      {/* (coin clink, chamber kick, dial turn) fires correctly when the      */}
+      {/* player interacts. We never unmount mid-sequence; instead we fade    */}
+      {/* + zoom the overlay in only while a roll is active (stage !== idle), */}
+      {/* and during idle it is fully transparent to pointers so the walkable */}
+      {/* void deck beneath (fixed inset-0 z-0) stays interactive.            */}
       {/* =================================================================== */}
-      <main className="relative z-10 flex-1 min-h-0 w-full flex flex-col">
+      <motion.main
+        aria-hidden={!closeUpActive}
+        className="absolute inset-0 z-10 flex min-h-0 w-full flex-col"
+        initial={false}
+        animate={
+          prefersReducedMotion
+            ? { opacity: closeUpActive ? 1 : 0 }
+            : {
+                opacity: closeUpActive ? 1 : 0,
+                scale: closeUpActive ? 1 : 1.06,
+              }
+        }
+        transition={
+          prefersReducedMotion
+            ? { duration: 0 }
+            : { duration: 0.42, ease: [0.22, 1, 0.36, 1] }
+        }
+        style={{
+          pointerEvents: closeUpActive ? "auto" : "none",
+          transformOrigin: "center 62%",
+        }}
+      >
         <ThreeGachaponMachine
           stage={stage}
           droppedColor={droppedColor}
@@ -527,7 +569,37 @@ export default function IgatchaeatsHomePage() {
           onCapsuleReadyToOpen={handleCapsuleReadyToOpen}
           onAnimationReadyToReveal={handleAnimationReadyToReveal}
         />
-      </main>
+      </motion.main>
+
+      {/* Idle error banner over the walkable void deck. When a roll finds no
+          matches, handlePressDial resets to "idle" and the close-up fades out;
+          the machine's own bottom error prompt goes with it, so we re-surface
+          the message here as a small floating hud banner so it is not lost. */}
+      <AnimatePresence>
+        {errorBanner && !closeUpActive && (
+          <motion.div
+            id="idle-error-banner"
+            role="status"
+            initial={
+              prefersReducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, y: 10 }
+            }
+            animate={{ opacity: 1, y: 0 }}
+            exit={
+              prefersReducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, y: 10 }
+            }
+            transition={{ duration: prefersReducedMotion ? 0 : 0.28 }}
+            className="pointer-events-none absolute inset-x-0 bottom-6 z-30 flex justify-center px-4"
+          >
+            <span className="hud-panel pointer-events-auto max-w-sm rounded-xl border border-amber-400/45 px-3.5 py-2 text-center text-xs font-medium text-amber-200 shadow-lg">
+              {errorBanner}
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 6-Digit Singapore Postal Code Modal (No GPS button!) */}
       <LocationModal
