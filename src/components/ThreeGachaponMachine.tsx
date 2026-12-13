@@ -16,10 +16,16 @@ export type GachaAnimStage =
 interface ThreeGachaponMachineProps {
   stage: GachaAnimStage;
   droppedColor: CapsuleColor;
+  /** True once the /api/gacha roll has resolved. Mirrored to a ref the RAF reads
+   *  so the capsule knows when to stop its pending wobble and begin cracking open. */
+  resultReady: boolean;
   matchingCount: number | null;
   distanceLabel: string;
   errorBanner: string | null;
   onPressDial: () => void;
+  /** Fired exactly once when the capsule has finished its drop + bounce AND the
+   *  roll result is ready: the parent transitions to the "opening" stage. */
+  onCapsuleReadyToOpen: () => void;
   onAnimationReadyToReveal: () => void;
 }
 
@@ -212,10 +218,12 @@ function createTwoToneCapsule(
 export function ThreeGachaponMachine({
   stage,
   droppedColor,
+  resultReady,
   matchingCount,
   distanceLabel,
   errorBanner,
   onPressDial,
+  onCapsuleReadyToOpen,
   onAnimationReadyToReveal,
 }: ThreeGachaponMachineProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -228,8 +236,10 @@ export function ThreeGachaponMachine({
 
   const stageRef = useRef<GachaAnimStage>(stage);
   const droppedColorRef = useRef<CapsuleColor>(droppedColor);
+  const resultReadyRef = useRef<boolean>(resultReady);
   const onPressDialRef = useRef(onPressDial);
   const onReadyRevealRef = useRef(onAnimationReadyToReveal);
+  const onReadyToOpenRef = useRef(onCapsuleReadyToOpen);
   const plaqueMeshRef = useRef<THREE.Mesh | null>(null);
 
   useEffect(() => {
@@ -241,12 +251,20 @@ export function ThreeGachaponMachine({
   }, [droppedColor]);
 
   useEffect(() => {
+    resultReadyRef.current = resultReady;
+  }, [resultReady]);
+
+  useEffect(() => {
     onPressDialRef.current = onPressDial;
   }, [onPressDial]);
 
   useEffect(() => {
     onReadyRevealRef.current = onAnimationReadyToReveal;
   }, [onAnimationReadyToReveal]);
+
+  useEffect(() => {
+    onReadyToOpenRef.current = onCapsuleReadyToOpen;
+  }, [onCapsuleReadyToOpen]);
 
   // Dynamically update the 3D printed display card inside the glass chamber when filter count changes
   useEffect(() => {
@@ -808,8 +826,15 @@ export function ThreeGachaponMachine({
     let lastStage: GachaAnimStage = stageRef.current;
     let stageStartTime = performance.now();
     let revealCallbackFired = false;
+    let readyToOpenFired = false;
+    let dropSettledAt = 0; // timestamp (ms) when the drop+bounce finished; 0 = not yet
     let lastCrankTickBucket = -1;
     let thudPlayed = false;
+
+    // Scratch colors for smoothly lerping the capsule to its real rolled color
+    // (the roll may resolve AFTER the drop starts, so the provisional color must
+    // ease to the real one with no visible pop).
+    const targetCapsuleColor = new THREE.Color();
 
     const chuteWorldOrigin = new THREE.Vector3();
     const capsuleLandPos = new THREE.Vector3(0.18, floorY + droppedRadius, 1.45);
@@ -836,6 +861,8 @@ export function ThreeGachaponMachine({
         stageStartTime = now;
         if (curStage === "dialing") {
           revealCallbackFired = false;
+          readyToOpenFired = false;
+          dropSettledAt = 0;
           lastCrankTickBucket = -1;
           thudPlayed = false;
           droppedCapsule.visible = false;
@@ -857,7 +884,10 @@ export function ThreeGachaponMachine({
             );
           });
         } else if (curStage === "dropping") {
-          // Set dropped capsule color to match the rolled restaurant!
+          readyToOpenFired = false;
+          dropSettledAt = 0;
+          // Snap to the current (possibly provisional) color at drop start; if the
+          // real rolled color arrives mid-drop it is lerped in smoothly below.
           droppedParts.topMat.color.setHex(
             CAPSULE_HEX[droppedColorRef.current]
           );
@@ -872,6 +902,8 @@ export function ThreeGachaponMachine({
           );
           droppedCapsule.position.copy(chuteWorldOrigin);
         } else if (curStage === "idle") {
+          readyToOpenFired = false;
+          dropSettledAt = 0;
           droppedCapsule.visible = false;
           slipMesh.visible = false;
           capsuleGlow.intensity = 0;
@@ -963,9 +995,20 @@ export function ThreeGachaponMachine({
         });
       }
 
-      // 3. DROPPING STATE (0 -> 1.25s): Chute opens, capsule drops & bounces, camera glides in!
+      // 3. DROPPING STATE: Chute opens, capsule drops & bounces, camera glides in.
+      //    Once the drop + bounce completes, the capsule EITHER holds in a gentle
+      //    wobble/glow (roll still pending) OR fires onCapsuleReadyToOpen (roll
+      //    ready). This decouples the physics from /api/gacha latency entirely —
+      //    all driven by refs/time, never React state per frame.
       if (curStage === "dropping") {
         pulseRing.visible = false;
+
+        // Smoothly ease the capsule toward the real rolled color. If the roll
+        // resolved mid-drop and handed us a different color via droppedColorRef,
+        // this lerps it in with no visible pop/teleport.
+        targetCapsuleColor.setHex(CAPSULE_HEX[droppedColorRef.current]);
+        droppedParts.topMat.color.lerp(targetCapsuleColor, 0.16);
+
         const p = Math.min(1, elapsed / 1.2);
         const camT = prefersReducedMotion ? 1 : easeInOutCubic(p);
 
@@ -1011,9 +1054,46 @@ export function ThreeGachaponMachine({
           const b2 = (p - 0.8) / 0.2;
           yPos = capsuleLandPos.y + Math.sin(b2 * Math.PI) * 0.07;
         }
-        droppedCapsule.position.y = yPos;
-        droppedCapsule.rotation.z = -horizT * 1.1;
-        droppedCapsule.rotation.x = horizT * 0.45;
+
+        if (p < 1) {
+          // Still dropping / bouncing
+          droppedCapsule.position.y = yPos;
+          droppedCapsule.rotation.z = -horizT * 1.1;
+          droppedCapsule.rotation.x = horizT * 0.45;
+          capsuleGlow.intensity = 0;
+        } else {
+          // Drop + bounce finished. Record when it settled (once).
+          if (dropSettledAt === 0) {
+            dropSettledAt = now;
+          }
+          droppedCapsule.position.copy(capsuleLandPos);
+
+          if (resultReadyRef.current) {
+            // Roll is ready: ease the capsule upright and hand off to the
+            // crack-open stage exactly once.
+            droppedCapsule.rotation.z += (0 - droppedCapsule.rotation.z) * 0.2;
+            droppedCapsule.rotation.x +=
+              (0.12 - droppedCapsule.rotation.x) * 0.2;
+            capsuleGlow.intensity +=
+              (0 - capsuleGlow.intensity) * 0.2;
+            if (!readyToOpenFired) {
+              readyToOpenFired = true;
+              onReadyToOpenRef.current();
+            }
+          } else {
+            // Roll still pending: gentle "wobble + glow" hold, driven entirely
+            // by time here (no teleport, no stall). Keeps the capsule alive in
+            // the tray while we wait for /api/gacha to resolve.
+            const hold = (now - dropSettledAt) / 1000;
+            droppedCapsule.position.y =
+              capsuleLandPos.y + Math.sin(hold * 2.4) * 0.01;
+            droppedCapsule.rotation.z = Math.sin(hold * 2.2) * 0.14;
+            droppedCapsule.rotation.x =
+              0.08 + Math.sin(hold * 1.7 + 1.3) * 0.06;
+            // Soft breathing glow pulse to reassure the roll is in flight.
+            capsuleGlow.intensity = 0.6 + (Math.sin(hold * 3.0) * 0.5 + 0.5) * 1.1;
+          }
+        }
 
         // Camera smoothly glides down & in to follow the capsule!
         if (!prefersReducedMotion) {

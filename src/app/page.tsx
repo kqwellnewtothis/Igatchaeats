@@ -61,7 +61,9 @@ export default function IgatchaeatsHomePage() {
 
   const [stage, setStage] = useState<GachaAnimStage>("idle");
   const [droppedColor, setDroppedColor] = useState<CapsuleColor>("emerald");
+  const [resultReady, setResultReady] = useState<boolean>(false);
   const pendingResultRef = useRef<GachaRollResponse | null>(null);
+  const rollPromiseRef = useRef<Promise<GachaRollResponse> | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<GachaRollResponse | null>(
     null
   );
@@ -181,8 +183,14 @@ export default function IgatchaeatsHomePage() {
     setIsMuted(nextMuted);
   };
 
-  // Trigger the ~4-second Date-Gacha 3D sequence: Dial turns -> Capsule drops & Camera glides -> Capsule pops -> Receipt unfolds
-  const handlePressDial = async () => {
+  // Trigger the Date-Gacha 3D sequence. The /api/gacha roll is fired IMMEDIATELY
+  // on knob twist (in parallel with the knob turn + capsule tumble) and its promise
+  // is stashed in a ref. The drop choreography proceeds on its own timeline inside
+  // the Three.js RAF regardless of whether the roll has resolved: when the capsule
+  // lands it either holds in a gentle wobble (roll still pending) or cracks open
+  // (roll ready). The reveal is therefore gated on BOTH the drop finishing AND the
+  // roll resolving.
+  const handlePressDial = () => {
     if (!userLocation) {
       setPostalModalOpen(true);
       return;
@@ -190,43 +198,60 @@ export default function IgatchaeatsHomePage() {
     if (stage !== "idle") return;
 
     setErrorBanner(null);
+    pendingResultRef.current = null;
+    setResultReady(false);
     setStage("dialing");
 
-    const dialTurnDelay = new Promise((resolve) =>
-      window.setTimeout(resolve, 1050)
-    );
+    // Fire the roll immediately — do NOT gate it behind the dial-turn delay.
+    const rollPromise = executeGachaRoll({
+      lat: userLocation.lat,
+      lng: userLocation.lng,
+      filters,
+      excludeIds: recentIds,
+    });
+    rollPromiseRef.current = rollPromise;
 
-    try {
-      const [rollRes] = await Promise.all([
-        executeGachaRoll({
-          lat: userLocation.lat,
-          lng: userLocation.lng,
-          filters,
-          excludeIds: recentIds,
-        }),
-        dialTurnDelay,
-      ]);
+    rollPromise
+      .then((rollRes) => {
+        // Ignore a resolution from a roll that was already cancelled/reset.
+        if (rollPromiseRef.current !== rollPromise) return;
+        pendingResultRef.current = rollRes;
+        rememberPlaceId(rollRes.receipt.id);
+        // Smoothly update the provisional capsule color to the real rolled color.
+        // The RAF lerps/sets this via droppedColorRef with no visible pop.
+        setDroppedColor(rollRes.receipt.capsuleColor);
+        // Signal the RAF that the result is ready; the loop stops wobbling and
+        // begins the crack-open once the capsule has finished its drop + bounce.
+        setResultReady(true);
+      })
+      .catch((err) => {
+        if (rollPromiseRef.current !== rollPromise) return;
+        rollPromiseRef.current = null;
+        pendingResultRef.current = null;
+        setResultReady(false);
+        setStage("idle");
+        setErrorBanner(
+          err instanceof Error
+            ? err.message
+            : "No matching eateries in this distance ring — adjust filters at top-left!"
+        );
+      });
 
-      pendingResultRef.current = rollRes;
-      setDroppedColor(rollRes.receipt.capsuleColor);
-      rememberPlaceId(rollRes.receipt.id);
-
-      // Transition to capsule drop + 3D camera glide-in (1.2s)
-      setStage("dropping");
-      window.setTimeout(() => {
-        // Transition to capsule glow + 3D shell pop + rising paper slip (~0.95s)
-        soundEngine.playReceiptPrint();
-        setStage("opening");
-      }, 1220);
-    } catch (err) {
-      setStage("idle");
-      setErrorBanner(
-        err instanceof Error
-          ? err.message
-          : "No matching eateries in this distance ring — adjust filters at top-left!"
-      );
-    }
+    // When the dial-turn animation completes, transition to the drop REGARDLESS of
+    // whether the roll has resolved. The capsule carries a stable provisional color
+    // until the real one arrives.
+    window.setTimeout(() => {
+      // Only advance if we are still mid-sequence (not reset/errored).
+      setStage((prev) => (prev === "dialing" ? "dropping" : prev));
+    }, 1050);
   };
+
+  // Fired by the machine exactly once when the capsule has finished its drop + bounce
+  // AND the roll result is ready: begin the crack-open stage + receipt print cue.
+  const handleCapsuleReadyToOpen = useCallback(() => {
+    soundEngine.playReceiptPrint();
+    setStage((prev) => (prev === "dropping" ? "opening" : prev));
+  }, []);
 
   const handleAnimationReadyToReveal = useCallback(() => {
     const res = pendingResultRef.current;
@@ -244,6 +269,8 @@ export default function IgatchaeatsHomePage() {
   const handleCloseReceipt = () => {
     setActiveReceipt(null);
     pendingResultRef.current = null;
+    rollPromiseRef.current = null;
+    setResultReady(false);
     setStage("idle");
   };
 
@@ -420,10 +447,12 @@ export default function IgatchaeatsHomePage() {
         <ThreeGachaponMachine
           stage={stage}
           droppedColor={droppedColor}
+          resultReady={resultReady}
           matchingCount={filterStats.matchingCount}
           distanceLabel={modeSpec.shortLabel}
           errorBanner={errorBanner}
           onPressDial={handlePressDial}
+          onCapsuleReadyToOpen={handleCapsuleReadyToOpen}
           onAnimationReadyToReveal={handleAnimationReadyToReveal}
         />
       </main>
