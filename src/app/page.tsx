@@ -7,6 +7,8 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import { FilterBar } from "@/components/FilterBar";
 import { LocationModal } from "@/components/LocationModal";
@@ -38,6 +40,11 @@ import type {
 const RECENT_IDS_STORAGE_KEY = "igatchaeats_v3_recent_ids";
 const SAVED_POSTAL_STORAGE_KEY = "igatchaeats_v3_postal_loc";
 const MAX_RECENT_MEMORY = 45;
+const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "true";
+
+/** Idle data-source mode: unknown until /api/status resolves. In static export
+ *  there are no API routes, so we are always offline. */
+type LiveDataMode = "unknown" | "live" | "offline";
 
 export default function IgatchaeatsHomePage() {
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
@@ -76,6 +83,11 @@ export default function IgatchaeatsHomePage() {
   );
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  // Idle live/offline diagnostic. Static export has no API routes, so it is
+  // always offline; otherwise /api/status reports demoMode (no key => offline).
+  const [liveDataMode, setLiveDataMode] = useState<LiveDataMode>(
+    IS_STATIC_EXPORT ? "offline" : "unknown"
+  );
 
   // Hydrate saved postal code, mute setting, session memory, and preload 16,720 eateries
   useEffect(() => {
@@ -127,6 +139,26 @@ export default function IgatchaeatsHomePage() {
     loadSingaporeEateries()
       .then(setEateriesDataset)
       .catch(() => {});
+
+    // Resolve the idle live/offline diagnostic from /api/status. Skipped under
+    // static export (no API routes) where we stay offline, and any failure also
+    // falls back to offline so we never imply live data when it isn't.
+    if (!IS_STATIC_EXPORT) {
+      fetch("/api/status")
+        .then((res) =>
+          res.ok &&
+          (res.headers.get("content-type") || "").includes("application/json")
+            ? (res.json() as Promise<{ demoMode?: boolean }>)
+            : Promise.reject(new Error("status unavailable"))
+        )
+        .then((data) => {
+          if (cancelled) return;
+          setLiveDataMode(data.demoMode ? "offline" : "live");
+        })
+        .catch(() => {
+          if (!cancelled) setLiveDataMode("offline");
+        });
+    }
 
     return () => {
       cancelled = true;
@@ -354,8 +386,35 @@ export default function IgatchaeatsHomePage() {
             Igatchaeats
           </h1>
 
-          {/* Top-Right: Pulled Receipts Jar + Mute Toggle */}
+          {/* Top-Right: Live Status + Pulled Receipts Jar + Mute Toggle */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {liveDataMode !== "unknown" && (
+              <span
+                id="live-data-status-pill"
+                title={
+                  liveDataMode === "live"
+                    ? "Rolls are enriched by the live Google Places API (Vercel API key active)."
+                    : "Running on the offline Singapore dataset snapshot (no live Google Places API)."
+                }
+                className={`hud-panel hidden sm:inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 font-receipt text-[10px] font-bold transition ${
+                  liveDataMode === "live"
+                    ? "text-emerald-300"
+                    : "text-neutral-400"
+                }`}
+              >
+                {liveDataMode === "live" ? (
+                  <Wifi className="h-3.5 w-3.5" />
+                ) : (
+                  <WifiOff className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {liveDataMode === "live"
+                    ? "Live Google Places"
+                    : "Offline SG Snapshot"}
+                </span>
+              </span>
+            )}
+
             {recentReceipts.length > 0 && (
               <button
                 id="open-receipts-jar-btn"
@@ -499,6 +558,7 @@ export default function IgatchaeatsHomePage() {
         selectedTransportMode={filters.transportMode}
         totalMatchingInRadius={activeReceipt?.totalMatchingInRadius}
         cycleReset={activeReceipt?.cycleReset}
+        rollSource={activeReceipt?.source}
         onSpinAgain={handleCloseReceipt}
       />
     </div>

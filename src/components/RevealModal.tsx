@@ -25,6 +25,8 @@ import {
   Share2,
   Star,
   Users,
+  Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -35,6 +37,7 @@ import { formatMeters, TRANSPORT_MODE_SPEC } from "@/lib/singapore";
 import { soundEngine } from "@/lib/sound";
 import type {
   DayBusinessHours,
+  GachaRollResponse,
   RolledEateryReceipt,
   TransportMode,
   UserLocation,
@@ -46,6 +49,8 @@ interface RevealModalProps {
   selectedTransportMode: TransportMode;
   totalMatchingInRadius?: number;
   cycleReset?: boolean;
+  /** Where this roll came from, for the live/offline diagnostic pill. */
+  rollSource?: GachaRollResponse["source"];
   onSpinAgain: () => void;
 }
 
@@ -66,6 +71,7 @@ export function RevealModal({
   selectedTransportMode,
   totalMatchingInRadius,
   cycleReset,
+  rollSource,
   onSpinAgain,
 }: RevealModalProps) {
   const [photoResult, setPhotoResult] = useState<RealStorePhotoResult | null>(
@@ -203,16 +209,19 @@ export function RevealModal({
     setTimeout(() => setCopiedAddr(false), 2000);
   };
 
+  // Ready-to-paste WhatsApp/Telegram makan invite. Contains every brief-required
+  // field: stall name, star rating, price RANGE band ($/$$/$$$), distance with
+  // BOTH walking and transit (bus/MRT) ETA, and a direct Google Maps link.
   const handleShareReceipt = async () => {
     soundEngine.playUiTap();
     const text = [
-      `🧾 IGATCHAEATS MAKAN RECEIPT (${receipt.receiptNo})`,
+      `🧾 Makan plan from Igatchaeats!`,
       `📍 ${receipt.cleanStoreName}${receipt.unit ? ` (${receipt.unit})` : ""}`,
       `🏢 ${receipt.address}`,
-      `⭐ ${receipt.rating.toFixed(1)} (${receipt.reviewCount} reviews) · ~S$${receipt.pricePax}/pax (${receipt.priceSymbol})`,
-      `🕒 ${receipt.openStatusText} · ${popularTimes.liveSummary}`,
-      `🚶 Walk ${travel.walkMinutes}m (${formatMeters(travel.walkMeters)}) | 🚌 Bus ${travel.busMinutes}m | 🚕 Car ${travel.taxiMinutes}m (${travel.taxiFareRange})`,
-      `🗺️ Route: ${primaryDirectionsUrl}`,
+      `⭐ ${receipt.rating.toFixed(1)}/5 (${receipt.reviewCount.toLocaleString()} reviews)`,
+      `💰 ${receipt.priceSymbol} · ~S$${receipt.pricePax}/pax`,
+      `🚶 Walk ${travel.walkMinutes} min (${formatMeters(travel.walkMeters)}) · 🚌 Bus/MRT ${travel.busMinutes} min`,
+      `🗺️ Google Maps: ${primaryDirectionsUrl}`,
     ].join("\n");
 
     if (typeof navigator !== "undefined" && navigator.share) {
@@ -282,18 +291,44 @@ export function RevealModal({
                 </div>
               </div>
 
-              <button
-                id="close-reveal-modal-btn"
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiTap();
-                  onSpinAgain();
-                }}
-                aria-label="Close receipt"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-neutral-400/70 bg-white/80 text-neutral-800 hover:bg-neutral-200 cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex shrink-0 items-start gap-1.5">
+                {/* Diagnostic data-source pill: Live Google Places vs Offline SG
+                    Snapshot, driven by the real roll source. When live, it makes
+                    clear the Vercel Google Places key is active. */}
+                {rollSource &&
+                  (rollSource === "google_places_live" ? (
+                    <span
+                      id="roll-source-pill"
+                      title="This roll used the live Google Places API (Vercel API key active)."
+                      className="inline-flex items-center gap-1 rounded border border-emerald-600/60 bg-emerald-50 px-1.5 py-0.5 font-receipt text-[9px] font-bold text-emerald-800"
+                    >
+                      <Wifi className="h-3 w-3" />
+                      LIVE PLACES
+                    </span>
+                  ) : (
+                    <span
+                      id="roll-source-pill"
+                      title="This roll used the offline Singapore dataset snapshot (no live Google Places API)."
+                      className="inline-flex items-center gap-1 rounded border border-neutral-400/70 bg-neutral-100 px-1.5 py-0.5 font-receipt text-[9px] font-bold text-neutral-600"
+                    >
+                      <WifiOff className="h-3 w-3" />
+                      OFFLINE SNAPSHOT
+                    </span>
+                  ))}
+
+                <button
+                  id="close-reveal-modal-btn"
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiTap();
+                    onSpinAgain();
+                  }}
+                  aria-label="Close receipt"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded border border-neutral-400/70 bg-white/80 text-neutral-800 hover:bg-neutral-200 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             {/* 2. GOOGLE DIRECTORY HERO MEDIA: 360° STREET VIEW STOREFRONT · VERIFIED PHOTO · MAP PIN */}
