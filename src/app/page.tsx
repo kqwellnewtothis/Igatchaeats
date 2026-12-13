@@ -45,6 +45,10 @@ export default function IgatchaeatsHomePage() {
   const [filtersOpen, setFiltersOpen] = useState<boolean>(false);
   const [jarOpen, setJarOpen] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  // Local-only mode flag toggled from the void-deck chess table. The current
+  // filters/state have no 1-Capsule vs 2-Choice Face-Off field, so this is a
+  // clearly-scoped local flag (no backend); see FEAT-004 findings.
+  const [faceOffMode, setFaceOffMode] = useState<boolean>(false);
   const [eateriesDataset, setEateriesDataset] = useState<
     CompactEateryRecord[] | null
   >(null);
@@ -285,8 +289,17 @@ export default function IgatchaeatsHomePage() {
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden flex flex-col justify-between">
-      {/* Photorealistic 3D Singapore HDB Void Deck Downstairs Backdrop */}
-      <VoidDeckScene />
+      {/* Walkable Animal-Crossing-style 3D Singapore HDB Void Deck world.
+          Ambient stage behind the HUD; its 'Spin Gachapon' interaction invokes
+          the same handlePressDial roll path as the close-up machine. */}
+      <VoidDeckScene
+        onSpin={handlePressDial}
+        onOpenJar={() => setJarOpen(true)}
+        faceOffMode={faceOffMode}
+        onToggleFaceOff={() => setFaceOffMode((v) => !v)}
+        stage={stage}
+        receiptOpen={activeReceipt !== null}
+      />
 
       {/* =================================================================== */}
       {/* MINIMALIST FLOATING TOP CHROME (DATE-GACHA STYLE: CLEAN & SPACIOUS) */}
